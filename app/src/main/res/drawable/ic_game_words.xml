@@ -1,0 +1,76 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Background -->
+    <path
+        android:fillColor="#0D9488"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle card backing -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.14"
+        android:pathData="M24,24h60v60h-60z" />
+    <!-- Diagonal word highlight pill -->
+    <path
+        android:strokeColor="#5EEAD4"
+        android:strokeAlpha="0.65"
+        android:strokeWidth="15"
+        android:strokeLineCap="round"
+        android:pathData="M34,34 L74,74" />
+    <!-- Outer frame -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.0"
+        android:strokeLineJoin="round"
+        android:pathData="M24,24h60v60h-60z" />
+    <!-- 3x3 subtle grid lines -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="1.8"
+        android:pathData="M44,24v60 M64,24v60 M24,44h60 M24,64h60" />
+
+    <!-- Letter W in top-left (24..44, 24..44) -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M29,29.5 L31.2,39 L34,33 L36.8,39 L39,29.5" />
+
+    <!-- Letter O in center (44..64, 44..64) -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M54,49 C57.2,49 59,51.2 59,54 C59,56.8 57.2,59 54,59 C50.8,59 49,56.8 49,54 C49,51.2 50.8,49 54,49 Z" />
+
+    <!-- Letter R in bottom-right (64..84, 64..84) -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M70.5,79 L70.5,69.5 L75,69.5 C77.2,69.5 78.2,70.8 78.2,72.3 C78.2,73.8 77.2,74.8 75,74.8 L70.5,74.8 M74.5,74.8 L78.2,79" />
+
+    <!-- Letter A in top-right (64..84, 24..44) -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.75"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M70.5,39 L74,29.5 L77.5,39 M71.8,36 L76.2,36" />
+
+    <!-- Letter S in bottom-left (24..44, 64..84) -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.75"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M37.5,70.5 C36.5,69.5 34.5,69.3 33,69.8 C31.2,70.4 31,72.2 32.5,73.2 L36,74.8 C37.8,75.7 37.8,77.8 35.8,78.7 C34,79.5 31.8,79 30.8,77.8" />
+</vector>

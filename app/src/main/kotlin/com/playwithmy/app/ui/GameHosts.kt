@@ -1,0 +1,462 @@
+package com.playwithmy.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+
+@Composable
+private fun BackToHubChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(start = 12.dp, top = 8.dp),
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shadowElevation = 2.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+fun SudokuGameHost(
+    backLabel: String,
+    onExitToHub: () -> Unit,
+    viewModel: com.sudokuonly.app.viewmodel.SudokuViewModel = viewModel()
+) {
+    val settings by viewModel.settings.collectAsState()
+    val savedGame by viewModel.savedGame.collectAsState()
+    val stats by viewModel.stats.collectAsState()
+    val screen by viewModel.currentScreen.collectAsState()
+    val gameState by viewModel.gameState.collectAsState()
+    val remainingCounts by viewModel.remainingCounts.collectAsState()
+    val activeHint by viewModel.activeHint.collectAsState()
+    val isGenerating by viewModel.isGenerating.collectAsState()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                viewModel.onAppBackgrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        if (screen == com.sudokuonly.app.viewmodel.Screen.HOME) {
+            onExitToHub()
+        } else {
+            viewModel.navigateBack()
+        }
+    }
+
+    val strings = com.sudokuonly.app.ui.i18n.stringsFor(settings.language)
+
+    CompositionLocalProvider(com.sudokuonly.app.ui.i18n.LocalAppStrings provides strings) {
+        com.sudokuonly.app.ui.theme.SudokuOnlyTheme(appTheme = settings.theme) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (screen) {
+                    com.sudokuonly.app.viewmodel.Screen.HOME -> {
+                        com.sudokuonly.app.ui.screens.HomeScreen(
+                            savedGame = savedGame,
+                            isGenerating = isGenerating,
+                            onContinue = viewModel::continueSavedGame,
+                            onStartNewGame = viewModel::startNewGame,
+                            onOpenStats = { viewModel.navigateTo(com.sudokuonly.app.viewmodel.Screen.STATS) },
+                            onOpenSettings = { viewModel.navigateTo(com.sudokuonly.app.viewmodel.Screen.SETTINGS) }
+                        )
+                        BackToHubChip(
+                            label = backLabel,
+                            onClick = onExitToHub,
+                            modifier = Modifier.align(Alignment.TopStart)
+                        )
+                    }
+
+                    com.sudokuonly.app.viewmodel.Screen.GAME -> {
+                        val state = gameState
+                        if (state != null) {
+                            com.sudokuonly.app.ui.screens.GameScreen(
+                                gameState = state,
+                                settings = settings,
+                                remainingCounts = remainingCounts,
+                                activeHint = activeHint,
+                                onSelectCell = viewModel::selectCell,
+                                onInputNumber = viewModel::inputNumber,
+                                onErase = viewModel::eraseSelected,
+                                onToggleNotes = viewModel::toggleNotesMode,
+                                onUndo = viewModel::undo,
+                                onRedo = viewModel::redo,
+                                onRequestHint = viewModel::requestHint,
+                                onApplyHint = viewModel::applyActiveHint,
+                                onDismissHint = viewModel::dismissHint,
+                                onTogglePause = viewModel::togglePause,
+                                onContinueWithoutLimit = viewModel::continueWithoutMistakeLimit,
+                                onNewGameSameDifficulty = { viewModel.startNewGame(state.difficulty) },
+                                onOpenSettings = { viewModel.navigateTo(com.sudokuonly.app.viewmodel.Screen.SETTINGS) },
+                                onBackHome = viewModel::navigateBack
+                            )
+                        }
+                    }
+
+                    com.sudokuonly.app.viewmodel.Screen.SETTINGS -> {
+                        com.sudokuonly.app.ui.screens.SettingsScreen(
+                            settings = settings,
+                            onUpdateSettings = viewModel::updateSettings,
+                            onBack = viewModel::navigateBack
+                        )
+                    }
+
+                    com.sudokuonly.app.viewmodel.Screen.STATS -> {
+                        com.sudokuonly.app.ui.screens.StatsScreen(
+                            stats = stats,
+                            onResetStats = viewModel::resetStats,
+                            onBack = viewModel::navigateBack
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WordsGameHost(
+    backLabel: String,
+    onExitToHub: () -> Unit,
+    viewModel: com.wordsonly.app.ui.WordsViewModel = viewModel()
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val hasSavedGame by viewModel.hasSavedGame.collectAsStateWithLifecycle()
+    val screen by viewModel.screen.collectAsStateWithLifecycle()
+    val gameState by viewModel.gameState.collectAsStateWithLifecycle()
+    val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
+
+    val strings = com.wordsonly.app.ui.stringsFor(settings.uiLanguage)
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                Lifecycle.Event.ON_START -> viewModel.onAppForeground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        if (screen == com.wordsonly.app.ui.AppScreen.HOME) {
+            onExitToHub()
+        } else {
+            viewModel.navigateBack()
+        }
+    }
+
+    com.wordsonly.app.ui.theme.WordsOnlyTheme(appTheme = settings.theme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (screen) {
+                com.wordsonly.app.ui.AppScreen.HOME -> {
+                    com.wordsonly.app.ui.HomeScreen(
+                        strings = strings,
+                        defaultPuzzleLanguage = settings.puzzleLanguage,
+                        hasSavedGame = hasSavedGame,
+                        isGenerating = isGenerating,
+                        onContinueGame = { viewModel.continueSavedGame() },
+                        onStartNewGame = { diff, cat, lang -> viewModel.startNewGame(diff, cat, lang) },
+                        onOpenStats = { viewModel.navigateTo(com.wordsonly.app.ui.AppScreen.STATS) },
+                        onOpenSettings = { viewModel.navigateTo(com.wordsonly.app.ui.AppScreen.SETTINGS) }
+                    )
+                    BackToHubChip(
+                        label = backLabel,
+                        onClick = onExitToHub,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                com.wordsonly.app.ui.AppScreen.GAME -> {
+                    val activeGame = gameState
+                    if (activeGame != null) {
+                        com.wordsonly.app.ui.GameScreen(
+                            state = activeGame,
+                            settings = settings,
+                            strings = strings,
+                            onBack = { viewModel.navigateBack() },
+                            onOpenSettings = { viewModel.navigateTo(com.wordsonly.app.ui.AppScreen.SETTINGS) },
+                            onTogglePause = { viewModel.togglePause() },
+                            onRequestHint = { viewModel.requestHint() },
+                            onRestart = { viewModel.restartCurrentBoard() },
+                            onNextPuzzle = {
+                                viewModel.startNewGame(
+                                    difficulty = activeGame.board.difficulty,
+                                    category = activeGame.board.category,
+                                    language = settings.puzzleLanguage
+                                )
+                            },
+                            onSubmitSelection = { start, end -> viewModel.submitSelection(start, end) }
+                        )
+                    }
+                }
+
+                com.wordsonly.app.ui.AppScreen.SETTINGS -> {
+                    com.wordsonly.app.ui.SettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onUpdateSettings = { viewModel.updateSettings(it) }
+                    )
+                }
+
+                com.wordsonly.app.ui.AppScreen.STATS -> {
+                    com.wordsonly.app.ui.StatsScreen(
+                        stats = stats,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onResetStats = { viewModel.resetStats() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FourGameHost(
+    backLabel: String,
+    onExitToHub: () -> Unit,
+    viewModel: com.fouronly.app.ui.FourViewModel = viewModel()
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val hasSavedGame by viewModel.hasSavedGame.collectAsStateWithLifecycle()
+    val screen by viewModel.screen.collectAsStateWithLifecycle()
+    val gameState by viewModel.gameState.collectAsStateWithLifecycle()
+    val isAiThinking by viewModel.isAiThinking.collectAsStateWithLifecycle()
+
+    val strings = com.fouronly.app.ui.stringsFor(settings.language)
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                Lifecycle.Event.ON_START -> viewModel.onAppForeground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        if (screen == com.fouronly.app.ui.AppScreen.HOME) {
+            onExitToHub()
+        } else {
+            viewModel.navigateBack()
+        }
+    }
+
+    com.fouronly.app.ui.theme.FourOnlyTheme(appTheme = settings.theme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (screen) {
+                com.fouronly.app.ui.AppScreen.HOME -> {
+                    com.fouronly.app.ui.HomeScreen(
+                        strings = strings,
+                        hasSavedGame = hasSavedGame,
+                        onContinueGame = { viewModel.continueSavedGame() },
+                        onStartNewGame = { mode, diff -> viewModel.startNewGame(mode, diff) },
+                        onOpenStats = { viewModel.navigateTo(com.fouronly.app.ui.AppScreen.STATS) },
+                        onOpenSettings = { viewModel.navigateTo(com.fouronly.app.ui.AppScreen.SETTINGS) }
+                    )
+                    BackToHubChip(
+                        label = backLabel,
+                        onClick = onExitToHub,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                com.fouronly.app.ui.AppScreen.GAME -> {
+                    val active = gameState
+                    if (active != null) {
+                        com.fouronly.app.ui.GameScreen(
+                            state = active,
+                            settings = settings,
+                            strings = strings,
+                            isAiThinking = isAiThinking,
+                            onBack = { viewModel.navigateBack() },
+                            onOpenSettings = { viewModel.navigateTo(com.fouronly.app.ui.AppScreen.SETTINGS) },
+                            onTogglePause = { viewModel.togglePause() },
+                            onColumnTapped = { col -> viewModel.onColumnTapped(col) },
+                            onUndo = { viewModel.undo() },
+                            onRequestHint = { viewModel.requestHint() },
+                            onRestart = { viewModel.restartCurrentGame() }
+                        )
+                    }
+                }
+
+                com.fouronly.app.ui.AppScreen.SETTINGS -> {
+                    com.fouronly.app.ui.SettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onUpdateSettings = { viewModel.updateSettings(it) }
+                    )
+                }
+
+                com.fouronly.app.ui.AppScreen.STATS -> {
+                    com.fouronly.app.ui.StatsScreen(
+                        stats = stats,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onResetStats = { viewModel.resetStats() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CheckersGameHost(
+    backLabel: String,
+    onExitToHub: () -> Unit,
+    viewModel: com.checkersonly.app.ui.CheckersViewModel = viewModel()
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val hasSavedGame by viewModel.hasSavedGame.collectAsStateWithLifecycle()
+    val screen by viewModel.screen.collectAsStateWithLifecycle()
+    val gameState by viewModel.gameState.collectAsStateWithLifecycle()
+    val isAiThinking by viewModel.isAiThinking.collectAsStateWithLifecycle()
+
+    val strings = com.checkersonly.app.ui.stringsFor(settings.language)
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                Lifecycle.Event.ON_START -> viewModel.onAppForeground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        if (screen == com.checkersonly.app.ui.AppScreen.HOME) {
+            onExitToHub()
+        } else {
+            viewModel.navigateBack()
+        }
+    }
+
+    com.checkersonly.app.ui.theme.CheckersOnlyTheme(appTheme = settings.theme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (screen) {
+                com.checkersonly.app.ui.AppScreen.HOME -> {
+                    com.checkersonly.app.ui.HomeScreen(
+                        strings = strings,
+                        hasSavedGame = hasSavedGame,
+                        onContinueGame = { viewModel.continueSavedGame() },
+                        onStartNewGame = { mode, diff -> viewModel.startNewGame(mode, diff) },
+                        onOpenStats = { viewModel.navigateTo(com.checkersonly.app.ui.AppScreen.STATS) },
+                        onOpenSettings = { viewModel.navigateTo(com.checkersonly.app.ui.AppScreen.SETTINGS) }
+                    )
+                    BackToHubChip(
+                        label = backLabel,
+                        onClick = onExitToHub,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                com.checkersonly.app.ui.AppScreen.GAME -> {
+                    val active = gameState
+                    if (active != null) {
+                        com.checkersonly.app.ui.GameScreen(
+                            state = active,
+                            settings = settings,
+                            strings = strings,
+                            isAiThinking = isAiThinking,
+                            onBack = { viewModel.navigateBack() },
+                            onOpenSettings = { viewModel.navigateTo(com.checkersonly.app.ui.AppScreen.SETTINGS) },
+                            onTogglePause = { viewModel.togglePause() },
+                            onSquareTapped = { pos -> viewModel.onSquareTapped(pos) },
+                            onUndo = { viewModel.undo() },
+                            onRequestHint = { viewModel.requestHint() },
+                            onRestart = { viewModel.restartCurrentGame() }
+                        )
+                    }
+                }
+
+                com.checkersonly.app.ui.AppScreen.SETTINGS -> {
+                    com.checkersonly.app.ui.SettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onUpdateSettings = { viewModel.updateSettings(it) }
+                    )
+                }
+
+                com.checkersonly.app.ui.AppScreen.STATS -> {
+                    com.checkersonly.app.ui.StatsScreen(
+                        stats = stats,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onResetStats = { viewModel.resetStats() }
+                    )
+                }
+            }
+        }
+    }
+}

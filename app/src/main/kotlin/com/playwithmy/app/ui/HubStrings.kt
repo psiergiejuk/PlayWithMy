@@ -1,0 +1,137 @@
+package com.playwithmy.app.ui
+
+import com.playwithmy.app.data.HubLanguage
+import com.playwithmy.app.data.HubTheme
+
+data class HubStrings(
+    val appTitle: String,
+    val appSubtitle: String,
+    val badgeText: String,
+    val chooseGameTitle: String,
+    val backToHub: String,
+    val sudokuTitle: String,
+    val sudokuDesc: String,
+    val wordsTitle: String,
+    val wordsDesc: String,
+    val fourTitle: String,
+    val fourDesc: String,
+    val checkersTitle: String,
+    val checkersDesc: String,
+    val onlineCardTitle: String,
+    val onlineCardDesc: String,
+    val onlineCardCta: String,
+    val onlineTitle: String,
+    val onlineStageBadge: String,
+    val onlineIntro: String,
+    val onlineStep1: String,
+    val onlineStep2: String,
+    val onlineStep3: String,
+    val onlineStep4: String,
+    val settingsTitle: String,
+    val languageLabel: String,
+    val themeLabel: String,
+    val aboutTitle: String,
+    val aboutVersionLabel: String,
+    val aboutDesc: String,
+    val aboutFooter: String,
+    val themeName: (HubTheme) -> String,
+    val languageName: (HubLanguage) -> String
+)
+
+fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
+    HubLanguage.PL -> HubStrings(
+        appTitle = "PlayWithMy",
+        appSubtitle = "4 rodzinne gry w jednej aplikacji — zero reklam, 100% offline",
+        badgeText = "Zero reklam • Telefony, foldy i tablety",
+        chooseGameTitle = "Wybierz grę",
+        backToHub = "Wszystkie gry",
+        sudokuTitle = "Sudoku",
+        sudokuDesc = "9×9 • 4 poziomy • notatki i logiczne podpowiedzi",
+        wordsTitle = "Wykreślanki",
+        wordsDesc = "PL i EN • 7 kategorii • dynamiczne plansze",
+        fourTitle = "Czwórki",
+        fourDesc = "7×6 • 4 poziomy AI • tryb 2 graczy",
+        checkersTitle = "Warcaby",
+        checkersDesc = "8×8 • wielokrotne bicia • latające damki • AI i 2 graczy",
+        onlineCardTitle = "Graj z rodziną (Online P2P)",
+        onlineCardDesc = "Wspólny salon z kamerką i mikrofonem P2P — bez kont dla graczy offline, zatwierdzanie przez admina.",
+        onlineCardCta = "Otwórz salon",
+        onlineTitle = "Wspólny Salon (Online P2P)",
+        onlineStageBadge = "Etap B — serwer Python + MySQL (alwaysdata.com)",
+        onlineIntro = "Tryb online jest w 100% opcjonalny. Po podpięciu serwera na alwaysdata.com pozwoli dzieciom i rodzinie łączyć się w 1 kliknięciu:",
+        onlineStep1 = "1. Opcjonalna rejestracja (nazwa + unikalne ID) i zatwierdzenie przez Admina.",
+        onlineStep2 = "2. Dodawanie znajomych wyłącznie po dokładnym ID (brak wyszukiwarki).",
+        onlineStep3 = "3. Wysłanie zaproszenia (ważnego 2 min) z powiadomieniem push.",
+        onlineStep4 = "4. Rozmowa P2P (mała kamerka PiP + mikrofon) na ekranie kafelek i wspólny wybór gry (1 vs 1, Co-op lub Wspólnie vs CPU).",
+        settingsTitle = "Ustawienia PlayWithMy",
+        languageLabel = "Język interfejsu",
+        themeLabel = "Motyw kolorystyczny",
+        aboutTitle = "O aplikacji",
+        aboutVersionLabel = "Wersja",
+        aboutDesc = "PlayWithMy łączy Sudoku, Wykreślanki, Czwórki i Warcaby w jednej darmowej aplikacji bez reklam i bez śledzenia. Dostosowana do telefonów, składanych ekranów (fold) i tabletów.",
+        aboutFooter = "Licencja: MIT  •  Autor: Paweł Siergiejuk",
+        themeName = {
+            when (it) {
+                HubTheme.SYSTEM -> "Systemowy"
+                HubTheme.LIGHT -> "Jasny"
+                HubTheme.DARK -> "Ciemny"
+                HubTheme.SEPIA -> "Sepia"
+                HubTheme.AMOLED -> "AMOLED"
+            }
+        },
+        languageName = {
+            when (it) {
+                HubLanguage.PL -> "Polski"
+                HubLanguage.EN -> "English"
+            }
+        }
+    )
+
+    HubLanguage.EN -> HubStrings(
+        appTitle = "PlayWithMy",
+        appSubtitle = "4 family games in one app — zero ads, 100% offline",
+        badgeText = "Zero ads • Phones, foldables & tablets",
+        chooseGameTitle = "Choose a game",
+        backToHub = "All games",
+        sudokuTitle = "Sudoku",
+        sudokuDesc = "9×9 • 4 levels • notes & smart logical hints",
+        wordsTitle = "Word Search",
+        wordsDesc = "PL & EN • 7 categories • dynamic grids",
+        fourTitle = "Connect Four",
+        fourDesc = "7×6 • 4 AI levels • local 2-player mode",
+        checkersTitle = "Checkers",
+        checkersDesc = "8×8 • multi-jumps • flying kings • AI & 2 players",
+        onlineCardTitle = "Play with Family (Online P2P)",
+        onlineCardDesc = "Shared lobby with P2P video & mic — optional registration with admin approval.",
+        onlineCardCta = "Open lobby",
+        onlineTitle = "Family Lobby (Online P2P)",
+        onlineStageBadge = "Stage B — Python + MySQL server (alwaysdata.com)",
+        onlineIntro = "Online mode is 100% optional. Once connected to your alwaysdata.com server, family members can connect in one tap:",
+        onlineStep1 = "1. Optional registration (display name + unique ID) approved by Admin.",
+        onlineStep2 = "2. Add family/friends strictly by exact ID (no public search).",
+        onlineStep3 = "3. Send a 2-minute game invite with push notification.",
+        onlineStep4 = "4. Start P2P video/audio (small PiP window) right on the game tiles and pick any game (1 vs 1, Co-op, or Users vs CPU).",
+        settingsTitle = "PlayWithMy Settings",
+        languageLabel = "Interface language",
+        themeLabel = "Color theme",
+        aboutTitle = "About",
+        aboutVersionLabel = "Version",
+        aboutDesc = "PlayWithMy brings Sudoku, Word Search, Connect Four, and Checkers into one free, ad-free, zero-tracking app. Adaptive layout for phones, foldables, and tablets.",
+        aboutFooter = "License: MIT  •  Author: Paweł Siergiejuk",
+        themeName = {
+            when (it) {
+                HubTheme.SYSTEM -> "System"
+                HubTheme.LIGHT -> "Light"
+                HubTheme.DARK -> "Dark"
+                HubTheme.SEPIA -> "Sepia"
+                HubTheme.AMOLED -> "AMOLED"
+            }
+        },
+        languageName = {
+            when (it) {
+                HubLanguage.PL -> "Polski"
+                HubLanguage.EN -> "English"
+            }
+        }
+    )
+}
