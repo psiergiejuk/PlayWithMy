@@ -22,3 +22,12 @@ captures/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Python server
+server/.venv/
+server/__pycache__/
+**/__pycache__/
+*.pyc
+server/.env
+server/*.db
+.pytest_cache/
