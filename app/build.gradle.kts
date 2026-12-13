@@ -4,7 +4,7 @@ plugins {
 }
 
 base {
-    archivesName.set("PlayWithMy-v1.0")
+    archivesName.set("PlayWithMy-v1.1")
 }
 
 android {
@@ -15,8 +15,8 @@ android {
         applicationId = "com.playwithmy.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "v1.0"
+        versionCode = 2
+        versionName = "v1.1"
     }
 
     buildTypes {
@@ -68,6 +68,8 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.okhttp)
+    implementation(libs.stream.webrtc.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

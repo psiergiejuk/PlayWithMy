@@ -1,0 +1,400 @@
+package com.playwithmy.app.online
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.WebSocket
+import org.json.JSONObject
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpSender
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+
+enum class P2pConnectionState {
+    IDLE,
+    CONNECTING,
+    CONNECTED,
+    DISCONNECTED,
+    FAILED
+}
+
+class WebRtcP2pManager(
+    private val context: Context,
+    private val api: PlayWithMyApi,
+    private val onDataMessage: (JSONObject) -> Unit
+) {
+    val eglBase: EglBase = EglBase.create()
+
+    private val _connectionState = MutableStateFlow(P2pConnectionState.IDLE)
+    val connectionState: StateFlow<P2pConnectionState> = _connectionState.asStateFlow()
+
+    private val _remoteVideoTrack = MutableStateFlow<VideoTrack?>(null)
+    val remoteVideoTrack: StateFlow<VideoTrack?> = _remoteVideoTrack.asStateFlow()
+
+    private val _localVideoTrack = MutableStateFlow<VideoTrack?>(null)
+    val localVideoTrack: StateFlow<VideoTrack?> = _localVideoTrack.asStateFlow()
+
+    private val _micEnabled = MutableStateFlow(false)
+    val micEnabled: StateFlow<Boolean> = _micEnabled.asStateFlow()
+
+    private val _cameraEnabled = MutableStateFlow(false)
+    val cameraEnabled: StateFlow<Boolean> = _cameraEnabled.asStateFlow()
+
+    private var factory: PeerConnectionFactory? = null
+    private var peerConnection: PeerConnection? = null
+    private var dataChannel: DataChannel? = null
+    private var signalSocket: WebSocket? = null
+    private var isHost: Boolean = false
+
+    private var audioSource: AudioSource? = null
+    private var localAudioTrack: AudioTrack? = null
+    private var audioSender: RtpSender? = null
+
+    private var videoCapturer: CameraVideoCapturer? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var videoSource: VideoSource? = null
+    private var videoSender: RtpSender? = null
+
+    private fun ensureFactory(): PeerConnectionFactory {
+        factory?.let { return it }
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                .createInitializationOptions()
+        )
+        val created = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+            .createPeerConnectionFactory()
+        factory = created
+        return created
+    }
+
+    fun startSession(
+        authToken: String,
+        inviteId: String,
+        asHost: Boolean
+    ) {
+        disconnect()
+        isHost = asHost
+        _connectionState.value = P2pConnectionState.CONNECTING
+
+        val pcFactory = ensureFactory()
+        val iceServers = listOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
+        )
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+
+        val pc = pcFactory.createPeerConnection(
+            rtcConfig,
+            object : PeerConnection.Observer {
+                override fun onIceCandidate(candidate: IceCandidate) {
+                    val msg = JSONObject()
+                        .put("type", "ice")
+                        .put("sdpMid", candidate.sdpMid)
+                        .put("sdpMLineIndex", candidate.sdpMLineIndex)
+                        .put("candidate", candidate.sdp)
+                    sendSignalOrP2p(msg)
+                }
+
+                override fun onDataChannel(dc: DataChannel) {
+                    attachDataChannel(dc)
+                }
+
+                override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
+                    val track = transceiver?.receiver?.track()
+                    if (track is VideoTrack) {
+                        _remoteVideoTrack.value = track
+                    }
+                }
+
+                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
+                    val track = receiver?.track()
+                    if (track is VideoTrack) {
+                        _remoteVideoTrack.value = track
+                    }
+                }
+
+                override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+                    when (newState) {
+                        PeerConnection.PeerConnectionState.CONNECTED -> {
+                            _connectionState.value = P2pConnectionState.CONNECTED
+                            // P2P established: close signaling WebSocket to alwaysdata.net!
+                            signalSocket?.close(1000, "P2P connected")
+                            signalSocket = null
+                        }
+                        PeerConnection.PeerConnectionState.FAILED -> {
+                            _connectionState.value = P2pConnectionState.FAILED
+                        }
+                        PeerConnection.PeerConnectionState.DISCONNECTED,
+                        PeerConnection.PeerConnectionState.CLOSED -> {
+                            if (_connectionState.value == P2pConnectionState.CONNECTED) {
+                                _connectionState.value = P2pConnectionState.DISCONNECTED
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                override fun onSignalingChange(s: PeerConnection.SignalingState?) = Unit
+                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) = Unit
+                override fun onIceConnectionReceivingChange(b: Boolean) = Unit
+                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) = Unit
+                override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) = Unit
+                override fun onAddStream(s: MediaStream?) = Unit
+                override fun onRemoveStream(s: MediaStream?) = Unit
+                override fun onRenegotiationNeeded() = Unit
+            }
+        ) ?: run {
+            _connectionState.value = P2pConnectionState.FAILED
+            return
+        }
+
+        peerConnection = pc
+
+        if (asHost) {
+            val dc = pc.createDataChannel("playwithmy-game", DataChannel.Init())
+            attachDataChannel(dc)
+        }
+
+        signalSocket = api.connectSignalSocket(
+            token = authToken,
+            inviteId = inviteId,
+            onSignal = { msg -> handleSignalingMessage(msg) },
+            onClosed = {
+                if (_connectionState.value == P2pConnectionState.CONNECTING) {
+                    _connectionState.value = P2pConnectionState.FAILED
+                }
+            }
+        )
+    }
+
+    private fun attachDataChannel(dc: DataChannel) {
+        dataChannel = dc
+        dc.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) = Unit
+
+            override fun onStateChange() {
+                if (dc.state() == DataChannel.State.OPEN) {
+                    _connectionState.value = P2pConnectionState.CONNECTED
+                    signalSocket?.close(1000, "DataChannel open")
+                    signalSocket = null
+                }
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                val bytes = ByteArray(buffer.data.remaining())
+                buffer.data.get(bytes)
+                val text = String(bytes, StandardCharsets.UTF_8)
+                val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+                val type = json.optString("type")
+                if (type == "offer" || type == "answer" || type == "ice") {
+                    // P2P renegotiation for toggling camera/mic without server!
+                    handleSignalingMessage(json)
+                } else {
+                    onDataMessage(json)
+                }
+            }
+        })
+    }
+
+    private fun handleSignalingMessage(msg: JSONObject) {
+        val pc = peerConnection ?: return
+        when (msg.optString("type")) {
+            "peer_joined" -> {
+                if (isHost && pc.localDescription == null) {
+                    createAndSendOffer(pc)
+                }
+            }
+            "offer" -> {
+                val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
+                pc.setRemoteDescription(SimpleSdpObserver {
+                    pc.createAnswer(object : SdpObserver {
+                        override fun onCreateSuccess(answer: SessionDescription) {
+                            pc.setLocalDescription(SimpleSdpObserver {
+                                sendSignalOrP2p(
+                                    JSONObject()
+                                        .put("type", "answer")
+                                        .put("sdp", answer.description)
+                                )
+                            }, answer)
+                        }
+                        override fun onSetSuccess() = Unit
+                        override fun onCreateFailure(e: String?) = Unit
+                        override fun onSetFailure(e: String?) = Unit
+                    }, MediaConstraints())
+                }, sdp)
+            }
+            "answer" -> {
+                val sdp = SessionDescription(SessionDescription.Type.ANSWER, msg.getString("sdp"))
+                pc.setRemoteDescription(SimpleSdpObserver {}, sdp)
+            }
+            "ice" -> {
+                val candidate = IceCandidate(
+                    msg.optString("sdpMid"),
+                    msg.optInt("sdpMLineIndex"),
+                    msg.optString("candidate")
+                )
+                pc.addIceCandidate(candidate)
+            }
+        }
+    }
+
+    private fun createAndSendOffer(pc: PeerConnection) {
+        pc.createOffer(object : SdpObserver {
+            override fun onCreateSuccess(offer: SessionDescription) {
+                pc.setLocalDescription(SimpleSdpObserver {
+                    sendSignalOrP2p(
+                        JSONObject()
+                            .put("type", "offer")
+                            .put("sdp", offer.description)
+                    )
+                }, offer)
+            }
+            override fun onSetSuccess() = Unit
+            override fun onCreateFailure(e: String?) = Unit
+            override fun onSetFailure(e: String?) = Unit
+        }, MediaConstraints())
+    }
+
+    private fun sendSignalOrP2p(msg: JSONObject) {
+        val dc = dataChannel
+        if (dc != null && dc.state() == DataChannel.State.OPEN) {
+            sendJson(msg)
+        } else {
+            signalSocket?.send(msg.toString())
+        }
+    }
+
+    fun sendJson(payload: JSONObject): Boolean {
+        val dc = dataChannel ?: return false
+        if (dc.state() != DataChannel.State.OPEN) return false
+        val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+        return dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+    }
+
+    fun setMicEnabled(enabled: Boolean) {
+        val pc = peerConnection ?: return
+        val pcFactory = ensureFactory()
+        if (enabled) {
+            if (localAudioTrack == null) {
+                val source = pcFactory.createAudioSource(MediaConstraints())
+                val track = pcFactory.createAudioTrack("pwm-audio", source)
+                audioSource = source
+                localAudioTrack = track
+                audioSender = pc.addTrack(track, listOf("pwm-stream"))
+                createAndSendOffer(pc)
+            }
+            localAudioTrack?.setEnabled(true)
+            _micEnabled.value = true
+        } else {
+            localAudioTrack?.setEnabled(false)
+            _micEnabled.value = false
+        }
+    }
+
+    fun setCameraEnabled(enabled: Boolean) {
+        val pc = peerConnection ?: return
+        val pcFactory = ensureFactory()
+        if (enabled) {
+            if (_localVideoTrack.value == null) {
+                val enumerator = Camera2Enumerator(context.applicationContext)
+                val deviceName = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
+                    ?: enumerator.deviceNames.firstOrNull()
+                    ?: return
+                val capturer = enumerator.createCapturer(deviceName, null) ?: return
+                val helper = SurfaceTextureHelper.create("PwmCaptureThread", eglBase.eglBaseContext)
+                val source = pcFactory.createVideoSource(capturer.isScreencast)
+                capturer.initialize(helper, context.applicationContext, source.capturerObserver)
+                capturer.startCapture(320, 240, 15)
+
+                val track = pcFactory.createVideoTrack("pwm-video", source)
+                videoCapturer = capturer
+                surfaceTextureHelper = helper
+                videoSource = source
+                _localVideoTrack.value = track
+                videoSender = pc.addTrack(track, listOf("pwm-stream"))
+                createAndSendOffer(pc)
+            } else {
+                _localVideoTrack.value?.setEnabled(true)
+            }
+            _cameraEnabled.value = true
+        } else {
+            _localVideoTrack.value?.setEnabled(false)
+            _cameraEnabled.value = false
+        }
+    }
+
+    fun disconnect() {
+        signalSocket?.close(1000, "disconnect")
+        signalSocket = null
+
+        runCatching { videoCapturer?.stopCapture() }
+        runCatching { videoCapturer?.dispose() }
+        videoCapturer = null
+
+        runCatching { surfaceTextureHelper?.dispose() }
+        surfaceTextureHelper = null
+
+        runCatching { _localVideoTrack.value?.dispose() }
+        _localVideoTrack.value = null
+        _remoteVideoTrack.value = null
+
+        runCatching { videoSource?.dispose() }
+        videoSource = null
+
+        runCatching { localAudioTrack?.dispose() }
+        localAudioTrack = null
+        runCatching { audioSource?.dispose() }
+        audioSource = null
+
+        audioSender = null
+        videoSender = null
+
+        runCatching { dataChannel?.close() }
+        dataChannel = null
+
+        runCatching { peerConnection?.close() }
+        peerConnection = null
+
+        _micEnabled.value = false
+        _cameraEnabled.value = false
+        _connectionState.value = P2pConnectionState.IDLE
+    }
+
+    fun release() {
+        disconnect()
+        runCatching { factory?.dispose() }
+        factory = null
+        runCatching { eglBase.release() }
+    }
+
+    private class SimpleSdpObserver(private val onSet: () -> Unit) : SdpObserver {
+        override fun onCreateSuccess(p0: SessionDescription?) = Unit
+        override fun onSetSuccess() = onSet()
+        override fun onCreateFailure(p0: String?) = Unit
+        override fun onSetFailure(p0: String?) = Unit
+    }
+}
