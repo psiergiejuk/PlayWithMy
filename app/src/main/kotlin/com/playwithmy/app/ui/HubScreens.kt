@@ -61,7 +61,9 @@ enum class PlayWithMyGame {
     SUDOKU,
     WORDS,
     FOUR,
-    CHECKERS
+    CHECKERS,
+    DRAW,
+    WOW
 }
 
 private val HubLightColors = lightColorScheme(
@@ -308,39 +310,37 @@ fun PlayWithMyHubScreen(
                         title = strings.checkersTitle,
                         desc = strings.checkersDesc,
                         iconRes = R.drawable.ic_game_checkers
+                    ),
+                    GameTileData(
+                        game = PlayWithMyGame.DRAW,
+                        title = strings.drawTitle,
+                        desc = strings.drawDesc,
+                        iconRes = R.drawable.ic_game_draw
+                    ),
+                    GameTileData(
+                        game = PlayWithMyGame.WOW,
+                        title = strings.wowTitle,
+                        desc = strings.wowDesc,
+                        iconRes = R.drawable.ic_game_wow
                     )
                 )
 
-                if (isWide) {
-                    // 4-column row on wide tablets / unfolded foldables
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        for (tile in tiles) {
-                            GameTileCard(
-                                tile = tile,
-                                onClick = { onSelectGame(tile.game) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                } else {
-                    // 2x2 grid on phones
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        for (row in 0..1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                for (col in 0..1) {
-                                    val tile = tiles[row * 2 + col]
-                                    GameTileCard(
-                                        tile = tile,
-                                        onClick = { onSelectGame(tile.game) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                val columns = if (isWide) 3 else 2
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for (rowTiles in tiles.chunked(columns)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            for (tile in rowTiles) {
+                                GameTileCard(
+                                    tile = tile,
+                                    onClick = { onSelectGame(tile.game) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(columns - rowTiles.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }

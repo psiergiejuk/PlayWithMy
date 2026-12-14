@@ -56,7 +56,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -98,6 +100,7 @@ fun GameScreen(
     onNewGameSameDifficulty: () -> Unit,
     onOpenSettings: () -> Unit,
     onBackHome: () -> Unit,
+    remoteSelectedPosition: Position? = null,
 ) {
     val strings = LocalAppStrings.current
     val haptic = LocalHapticFeedback.current
@@ -172,6 +175,7 @@ fun GameScreen(
                                 gameState = gameState,
                                 settings = settings,
                                 activeHint = activeHint,
+                                remoteSelectedPosition = remoteSelectedPosition,
                                 onSelectCell = { pos ->
                                     performHaptic()
                                     onSelectCell(pos)
@@ -278,6 +282,7 @@ fun GameScreen(
                                 gameState = gameState,
                                 settings = settings,
                                 activeHint = activeHint,
+                                remoteSelectedPosition = remoteSelectedPosition,
                                 onSelectCell = { pos ->
                                     performHaptic()
                                     onSelectCell(pos)
@@ -582,6 +587,7 @@ private fun SudokuBoardGrid(
     gameState: GameState,
     settings: GameSettings,
     activeHint: Hint?,
+    remoteSelectedPosition: Position? = null,
     onSelectCell: (Position) -> Unit,
 ) {
     val boardColors = LocalSudokuBoardColors.current
@@ -622,11 +628,13 @@ private fun SudokuBoardGrid(
                             cell.value != gameState.solution[pos].value
                         val isHintTarget = activeHint?.position == pos
                         val isHintRelated = activeHint != null && pos in activeHint.relatedPositions
+                        val isRemoteSelected = remoteSelectedPosition == pos
 
                         val bgColor = when {
                             isMistake -> boardColors.errorCell
                             isHintTarget -> boardColors.hintCell
                             isSelected -> boardColors.selectedCell
+                            isRemoteSelected -> Color(0xFF10B981).copy(alpha = 0.24f)
                             isHintRelated -> boardColors.hintRelatedCell
                             isSameNumber -> boardColors.sameNumberCell
                             isRelated -> boardColors.relatedCell
@@ -675,6 +683,23 @@ private fun SudokuBoardGrid(
                     start = Offset(0f, y),
                     end = Offset(size.width, y),
                     strokeWidth = stroke,
+                )
+            }
+
+            // Partner's selected cell indicator (co-op)
+            if (remoteSelectedPosition != null) {
+                val inset = thickStroke * 0.6f
+                drawRect(
+                    color = Color(0xFF10B981),
+                    topLeft = Offset(
+                        x = remoteSelectedPosition.col * cellW + inset,
+                        y = remoteSelectedPosition.row * cellH + inset,
+                    ),
+                    size = Size(
+                        width = (cellW - inset * 2f).coerceAtLeast(1f),
+                        height = (cellH - inset * 2f).coerceAtLeast(1f),
+                    ),
+                    style = Stroke(width = thickStroke * 1.15f),
                 )
             }
         }

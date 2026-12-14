@@ -2,6 +2,7 @@ package com.playwithmy.app.online
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -50,12 +51,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,12 +68,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.playwithmy.app.R
 import com.playwithmy.app.data.HubLanguage
 import com.playwithmy.app.ui.PlayWithMyGame
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,10 +100,38 @@ fun OnlineFamilyScreen(
     val p2pState by viewModel.p2pManager.connectionState.collectAsStateWithLifecycle()
     val micEnabled by viewModel.p2pManager.micEnabled.collectAsStateWithLifecycle()
     val cameraEnabled by viewModel.p2pManager.cameraEnabled.collectAsStateWithLifecycle()
+    val avatarPaths by viewModel.avatarPaths.collectAsStateWithLifecycle()
+    val chatSummaries by viewModel.chatSummaries.collectAsStateWithLifecycle()
+    val activeChatPeerId by viewModel.activeChatPeerId.collectAsStateWithLifecycle()
+    val activeChatMessages by viewModel.activeChatMessages.collectAsStateWithLifecycle()
+    val activePeerStats by viewModel.activePeerStats.collectAsStateWithLifecycle()
+    val chatConnectedPeerId by viewModel.chatSyncManager.connectedPeerId.collectAsStateWithLifecycle()
+    val activeBgSyncEnabled by viewModel.activeBgSyncEnabled.collectAsStateWithLifecycle()
 
-    LaunchedEffect(profile.authToken) {
+    val avatarPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.uploadMyAvatar(uri)
+        }
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(profile.authToken, profile.isApproved) {
         if (profile.isRegistered) {
             viewModel.ensureConnected()
+        }
+        if (profile.isApproved && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -131,6 +167,29 @@ fun OnlineFamilyScreen(
             if (granted) viewModel.p2pManager.setCameraEnabled(true)
             else cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    // If viewing a 1-on-1 friend chat (and not in an active P2P game session), show the WhatsApp-style chat screen
+    val openPeerId = activeChatPeerId
+    if (openPeerId != null && p2pState != P2pConnectionState.CONNECTED && p2pState != P2pConnectionState.CONNECTING) {
+        val friend = friends.firstOrNull { it.userId.equals(openPeerId, ignoreCase = true) }
+            ?: FriendDto(userId = openPeerId, displayName = openPeerId, online = false)
+        OnlineChatScreen(
+            isPl = isPl,
+            friend = friend,
+            avatarPath = avatarPaths[friend.userId.uppercase()],
+            messages = activeChatMessages,
+            peerStats = activePeerStats,
+            isP2pConnected = chatConnectedPeerId == friend.userId.uppercase(),
+            onBack = { viewModel.closeChat() },
+            onSendText = { text -> viewModel.sendChatText(friend.userId, text) },
+            onSendMedia = { uri -> viewModel.sendChatMedia(friend.userId, uri) },
+            onInviteToPlay = {
+                viewModel.closeChat()
+                viewModel.sendInvite(friend)
+            }
+        )
+        return
     }
 
     Scaffold(
@@ -254,16 +313,22 @@ fun OnlineFamilyScreen(
                         )
                     }
 
-                    // 4) Approved -> Friends list + 2-min Invites!
+                    // 4) Approved -> WhatsApp-style Friends & Chats list + 2-min Invites!
                     else -> {
                         ApprovedFriendsSection(
                             isPl = isPl,
                             profile = profile,
                             friends = friends,
+                            avatarPaths = avatarPaths,
+                            chatSummaries = chatSummaries,
                             incomingInvites = incomingInvites,
                             outgoingInvite = outgoingInvite,
                             peerName = peerName,
                             isBusy = isBusy,
+                            activeBgSyncEnabled = activeBgSyncEnabled,
+                            onPickMyAvatar = { avatarPicker.launch("image/*") },
+                            onToggleActiveBgSync = { viewModel.setActiveBgSyncEnabled(it) },
+                            onOpenChat = { viewModel.openChat(it.userId) },
                             onAddFriend = { viewModel.addFriend(it) },
                             onRemoveFriend = { viewModel.removeFriend(it) },
                             onSendInvite = { viewModel.sendInvite(it) },
@@ -390,10 +455,16 @@ private fun ApprovedFriendsSection(
     isPl: Boolean,
     profile: OnlineProfile,
     friends: List<FriendDto>,
+    avatarPaths: Map<String, String>,
+    chatSummaries: Map<String, ChatPeerSummary>,
     incomingInvites: List<InviteDto>,
     outgoingInvite: InviteDto?,
     peerName: String,
     isBusy: Boolean,
+    activeBgSyncEnabled: Boolean,
+    onPickMyAvatar: () -> Unit,
+    onToggleActiveBgSync: (Boolean) -> Unit,
+    onOpenChat: (FriendDto) -> Unit,
     onAddFriend: (String) -> Unit,
     onRemoveFriend: (String) -> Unit,
     onSendInvite: (FriendDto) -> Unit,
@@ -401,30 +472,43 @@ private fun ApprovedFriendsSection(
     onDeclineInvite: (InviteDto) -> Unit
 ) {
     var friendIdInput by rememberSaveable { mutableStateOf("") }
+    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    // My ID card
+    // My ID & Avatar card
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = profile.displayName,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                UserAvatar(
+                    displayName = profile.displayName,
+                    avatarPath = avatarPaths[profile.userId.uppercase()],
+                    size = 48.dp,
+                    onClick = onPickMyAvatar
                 )
-                Text(
-                    text = if (isPl) "Podaj to ID rodzinie, aby Cię dodała:" else "Share this ID with family:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
+                Column {
+                    Text(
+                        text = profile.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = if (isPl) "Kliknij awatar, aby zmienić zdjęcie" else "Tap avatar to change photo",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    )
+                }
             }
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -540,9 +624,9 @@ private fun ApprovedFriendsSection(
         }
     }
 
-    // Friends list
+    // WhatsApp-style Chats & Friends list
     Text(
-        text = if (isPl) "Rodzina i znajomi (${friends.size})" else "Family & Friends (${friends.size})",
+        text = if (isPl) "Czaty i rodzina (${friends.size})" else "Chats & Family (${friends.size})",
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold
     )
@@ -558,8 +642,25 @@ private fun ApprovedFriendsSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     } else {
-        for (friend in friends) {
+        val sortedFriends = remember(friends, chatSummaries) {
+            friends.sortedWith(
+                compareByDescending<FriendDto> { chatSummaries[it.userId.uppercase()]?.lastTimestamp ?: 0L }
+                    .thenBy { it.displayName.lowercase() }
+            )
+        }
+        for (friend in sortedFriends) {
+            val summary = chatSummaries[friend.userId.uppercase()]
+            val unreadTotal = (summary?.unreadCount ?: 0) + friend.pendingMessages
+            val subtitleText = when {
+                summary == null -> "ID: ${friend.userId}"
+                summary.lastType == ChatMessageType.IMAGE -> if (isPl) "📷 Zdjęcie" else "📷 Photo"
+                summary.lastType == ChatMessageType.VIDEO -> if (isPl) "🎬 Wideo" else "🎬 Video"
+                summary.lastType == ChatMessageType.FILE -> if (isPl) "📎 Plik" else "📎 File"
+                else -> summary.lastText
+            }
+
             Card(
+                onClick = { onOpenChat(friend) },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -567,31 +668,68 @@ private fun ApprovedFriendsSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(if (friend.online) Color(0xFF22C55E) else Color(0xFF94A3B8))
+                        UserAvatar(
+                            displayName = friend.displayName,
+                            avatarPath = avatarPaths[friend.userId.uppercase()],
+                            size = 46.dp,
+                            online = friend.online
                         )
-                        Column {
-                            Text(friend.displayName, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = friend.displayName,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (summary != null) {
+                                    Text(
+                                        text = timeFmt.format(Date(summary.lastTimestamp)),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             Text(
-                                text = "ID: ${friend.userId}",
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (unreadTotal > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = unreadTotal.coerceAtMost(99).toString(),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         FilledTonalButton(
                             onClick = { onSendInvite(friend) },
                             enabled = outgoingInvite == null && !isBusy,
@@ -599,7 +737,7 @@ private fun ApprovedFriendsSection(
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (isPl) "Zaproś" else "Invite")
+                            Text(if (isPl) "Graj" else "Play")
                         }
                         IconButton(onClick = { onRemoveFriend(friend.userId) }) {
                             Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -607,6 +745,42 @@ private fun ApprovedFriendsSection(
                     }
                 }
             }
+        }
+    }
+
+    // Hybrid background sync toggle (WorkManager 15 min vs optional 1-min Foreground Service)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    text = if (isPl) "Tryb aktywny w tle (co 1 min)" else "Active background check (1 min)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (isPl) {
+                        "Lekki serwis w tle sprawdza co 1 min nowe wiadomości i zaproszenia (wyświetla cichą ikonę na pasku). Gdy wyłączony, działa oszczędny WorkManager (co 15 min)."
+                    } else {
+                        "Lightweight background service checks for messages & invites every 1 min (shows a silent icon). When off, battery-saving WorkManager runs every 15 min."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = activeBgSyncEnabled,
+                onCheckedChange = onToggleActiveBgSync
+            )
         }
     }
 }
@@ -682,91 +856,124 @@ private fun SharedP2pLobbySection(
         fontWeight = FontWeight.Bold
     )
 
-    // Four
-    OnlineGameChoiceCard(
-        title = if (isPl) "Czwórki (Connect Four)" else "Connect Four",
-        iconRes = R.drawable.ic_game_four,
-        primaryLabel = if (isPl) "1 vs 1" else "1 vs 1",
-        onPrimary = { onLaunchGame(PlayWithMyGame.FOUR, OnlinePlayMode.VS_FRIEND) },
-        secondaryLabel = if (isPl) "Wspólnie vs CPU" else "Team vs CPU",
-        onSecondary = { onLaunchGame(PlayWithMyGame.FOUR, OnlinePlayMode.USERS_VS_CPU) }
-    )
-
-    // Checkers
-    OnlineGameChoiceCard(
-        title = if (isPl) "Warcaby (Checkers)" else "Checkers",
-        iconRes = R.drawable.ic_game_checkers,
-        primaryLabel = if (isPl) "1 vs 1" else "1 vs 1",
-        onPrimary = { onLaunchGame(PlayWithMyGame.CHECKERS, OnlinePlayMode.VS_FRIEND) },
-        secondaryLabel = if (isPl) "Wspólnie vs CPU" else "Team vs CPU",
-        onSecondary = { onLaunchGame(PlayWithMyGame.CHECKERS, OnlinePlayMode.USERS_VS_CPU) }
-    )
-
-    // Sudoku Co-op
-    OnlineGameChoiceCard(
-        title = "Sudoku",
-        iconRes = R.drawable.ic_game_sudoku,
-        primaryLabel = if (isPl) "Wspólnie (Co-op)" else "Play Co-op",
-        onPrimary = { onLaunchGame(PlayWithMyGame.SUDOKU, OnlinePlayMode.COOP) }
-    )
-
-    // Words Co-op
-    OnlineGameChoiceCard(
-        title = if (isPl) "Wykreślanki (Word Search)" else "Word Search",
-        iconRes = R.drawable.ic_game_words,
-        primaryLabel = if (isPl) "Wspólnie (Co-op)" else "Play Co-op",
-        onPrimary = { onLaunchGame(PlayWithMyGame.WORDS, OnlinePlayMode.COOP) }
-    )
+    // 2x2 grid of game tiles (matching the main Hub)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OnlineGameTileCard(
+                title = "Sudoku",
+                iconRes = R.drawable.ic_game_sudoku,
+                primaryLabel = if (isPl) "Wspólnie" else "Co-op",
+                onPrimary = { onLaunchGame(PlayWithMyGame.SUDOKU, OnlinePlayMode.COOP) },
+                modifier = Modifier.weight(1f)
+            )
+            OnlineGameTileCard(
+                title = if (isPl) "Wykreślanki" else "Word Search",
+                iconRes = R.drawable.ic_game_words,
+                primaryLabel = if (isPl) "Wspólnie" else "Co-op",
+                onPrimary = { onLaunchGame(PlayWithMyGame.WORDS, OnlinePlayMode.COOP) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OnlineGameTileCard(
+                title = if (isPl) "Czwórki" else "Connect Four",
+                iconRes = R.drawable.ic_game_four,
+                primaryLabel = "1 vs 1",
+                onPrimary = { onLaunchGame(PlayWithMyGame.FOUR, OnlinePlayMode.VS_FRIEND) },
+                secondaryLabel = if (isPl) "Razem vs CPU" else "Team vs CPU",
+                onSecondary = { onLaunchGame(PlayWithMyGame.FOUR, OnlinePlayMode.USERS_VS_CPU) },
+                modifier = Modifier.weight(1f)
+            )
+            OnlineGameTileCard(
+                title = if (isPl) "Warcaby" else "Checkers",
+                iconRes = R.drawable.ic_game_checkers,
+                primaryLabel = "1 vs 1",
+                onPrimary = { onLaunchGame(PlayWithMyGame.CHECKERS, OnlinePlayMode.VS_FRIEND) },
+                secondaryLabel = if (isPl) "Razem vs CPU" else "Team vs CPU",
+                onSecondary = { onLaunchGame(PlayWithMyGame.CHECKERS, OnlinePlayMode.USERS_VS_CPU) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OnlineGameTileCard(
+                title = if (isPl) "Rysowanie" else "Drawing",
+                iconRes = R.drawable.ic_game_draw,
+                primaryLabel = if (isPl) "Wspólna tablica" else "Shared board",
+                onPrimary = { onLaunchGame(PlayWithMyGame.DRAW, OnlinePlayMode.COOP) },
+                modifier = Modifier.weight(1f)
+            )
+            OnlineGameTileCard(
+                title = if (isPl) "Słowa ze Słów" else "Words of Wonders",
+                iconRes = R.drawable.ic_game_wow,
+                primaryLabel = if (isPl) "Wspólnie" else "Co-op",
+                onPrimary = { onLaunchGame(PlayWithMyGame.WOW, OnlinePlayMode.COOP) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
 }
 
 @Composable
-private fun OnlineGameChoiceCard(
+private fun OnlineGameTileCard(
     title: String,
     iconRes: Int,
     primaryLabel: String,
     onPrimary: () -> Unit,
     secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null
+    onSecondary: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Image(
-                    painter = painterResource(iconRes),
-                    contentDescription = title,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                )
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
+            Image(
+                painter = painterResource(iconRes),
+                contentDescription = title,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
             HorizontalDivider()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onPrimary,
-                    modifier = Modifier.weight(1f),
+            Button(
+                onClick = onPrimary,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(primaryLabel, maxLines = 1)
+            }
+            if (secondaryLabel != null && onSecondary != null) {
+                FilledTonalButton(
+                    onClick = onSecondary,
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text(primaryLabel, maxLines = 1)
-                }
-                if (secondaryLabel != null && onSecondary != null) {
-                    FilledTonalButton(
-                        onClick = onSecondary,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(secondaryLabel, maxLines = 1)
-                    }
+                    Text(secondaryLabel, maxLines = 1)
                 }
             }
         }

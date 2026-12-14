@@ -20,6 +20,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -458,5 +459,99 @@ fun CheckersGameHost(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun DrawingGameHost(
+    isPl: Boolean,
+    hubTheme: com.playwithmy.app.data.HubTheme,
+    onExitToHub: () -> Unit
+) {
+    BackHandler(onBack = onExitToHub)
+
+    val controller = androidx.compose.runtime.remember { com.drawonly.app.ui.DrawingBoardController() }
+    var strokes by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<List<com.drawonly.app.ui.DrawStroke>>(emptyList())
+    }
+    var canUndo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var canRedo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+
+    fun syncState() {
+        strokes = controller.strokes
+        canUndo = controller.canUndo
+        canRedo = controller.canRedo
+    }
+
+    PlayWithMyTheme(hubTheme) {
+        com.drawonly.app.ui.DrawingScreen(
+            isPl = isPl,
+            strokes = strokes,
+            canUndo = canUndo,
+            canRedo = canRedo,
+            isOnlineCoop = false,
+            onBack = onExitToHub,
+            onCommitStroke = { stroke ->
+                controller.addStroke(stroke)
+                syncState()
+            },
+            onUndo = {
+                controller.undo()
+                syncState()
+            },
+            onRedo = {
+                controller.redo()
+                syncState()
+            },
+            onClear = {
+                controller.clear()
+                syncState()
+            }
+        )
+    }
+}
+
+@Composable
+fun WowGameHost(
+    isPl: Boolean,
+    hubTheme: com.playwithmy.app.data.HubTheme,
+    onExitToHub: () -> Unit
+) {
+    BackHandler(onBack = onExitToHub)
+
+    val lang = if (isPl) com.wordsonly.core.Language.PL else com.wordsonly.core.Language.EN
+    var seed by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableLongStateOf(kotlin.random.Random.nextLong())
+    }
+    val controller = androidx.compose.runtime.remember(seed, lang) {
+        val level = com.wordsonly.core.WordsOfWondersGenerator(kotlin.random.Random(seed)).generate(lang)
+        com.wordsonly.core.WordsOfWondersController(level)
+    }
+    var state by androidx.compose.runtime.remember(controller) {
+        androidx.compose.runtime.mutableStateOf(controller.state)
+    }
+
+    PlayWithMyTheme(hubTheme) {
+        com.wordsonly.app.ui.WordsOfWondersScreen(
+            isPl = isPl,
+            state = state,
+            onBack = onExitToHub,
+            onSubmitWord = { word ->
+                val res = controller.submitWord(word)
+                state = controller.state
+                res
+            },
+            onShuffle = {
+                controller.shuffleWheel()
+                state = controller.state
+            },
+            onHint = {
+                controller.revealHint()
+                state = controller.state
+            },
+            onNextPuzzle = {
+                seed = kotlin.random.Random.nextLong()
+            }
+        )
     }
 }

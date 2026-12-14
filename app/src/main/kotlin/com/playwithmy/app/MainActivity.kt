@@ -1,6 +1,7 @@
 package com.playwithmy.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,7 +13,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,13 +28,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.playwithmy.app.data.HubRepository
 import com.playwithmy.app.data.HubSettings
+import com.playwithmy.app.online.InviteNotificationHelper
 import com.playwithmy.app.online.OnlineFamilyScreen
 import com.playwithmy.app.online.OnlineGameHost
 import com.playwithmy.app.online.OnlineViewModel
 import com.playwithmy.app.online.P2pConnectionState
 import com.playwithmy.app.online.VideoPipOverlay
 import com.playwithmy.app.ui.CheckersGameHost
+import com.playwithmy.app.ui.DrawingGameHost
 import com.playwithmy.app.ui.FourGameHost
+import com.playwithmy.app.ui.WowGameHost
 import com.playwithmy.app.ui.HubSettingsScreen
 import com.playwithmy.app.ui.PlayWithMyGame
 import com.playwithmy.app.ui.PlayWithMyHubScreen
@@ -48,21 +54,54 @@ private enum class HubDestination {
     SUDOKU,
     WORDS,
     FOUR,
-    CHECKERS
+    CHECKERS,
+    DRAW,
+    WOW
 }
 
 class MainActivity : ComponentActivity() {
+    private var openOnlineLobbyTrigger by mutableIntStateOf(0)
+    private var pendingChatPeerId by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleLaunchIntent(intent)
         setContent {
-            PlayWithMyApp()
+            PlayWithMyApp(
+                openOnlineLobbyTrigger = openOnlineLobbyTrigger,
+                pendingChatPeerId = pendingChatPeerId,
+                onConsumePendingChatPeer = { pendingChatPeerId = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(InviteNotificationHelper.EXTRA_OPEN_ONLINE_LOBBY, false) == true) {
+            intent.removeExtra(InviteNotificationHelper.EXTRA_OPEN_ONLINE_LOBBY)
+            val chatPeer = intent.getStringExtra(InviteNotificationHelper.EXTRA_CHAT_PEER_ID)
+            if (!chatPeer.isNullOrBlank()) {
+                intent.removeExtra(InviteNotificationHelper.EXTRA_CHAT_PEER_ID)
+                pendingChatPeerId = chatPeer
+            }
+            openOnlineLobbyTrigger++
         }
     }
 }
 
 @Composable
-private fun PlayWithMyApp(onlineViewModel: OnlineViewModel = viewModel()) {
+private fun PlayWithMyApp(
+    openOnlineLobbyTrigger: Int = 0,
+    pendingChatPeerId: String? = null,
+    onConsumePendingChatPeer: () -> Unit = {},
+    onlineViewModel: OnlineViewModel = viewModel()
+) {
     val context = LocalContext.current
     val repo = remember(context) { HubRepository(context.applicationContext) }
     val hubSettings by repo.settingsFlow.collectAsStateWithLifecycle(initialValue = HubSettings())
@@ -71,6 +110,7 @@ private fun PlayWithMyApp(onlineViewModel: OnlineViewModel = viewModel()) {
     val p2pState by onlineViewModel.p2pManager.connectionState.collectAsStateWithLifecycle()
     val remoteVideo by onlineViewModel.p2pManager.remoteVideoTrack.collectAsStateWithLifecycle()
     val localVideo by onlineViewModel.p2pManager.localVideoTrack.collectAsStateWithLifecycle()
+    val remoteCameraEnabled by onlineViewModel.p2pManager.remoteCameraEnabled.collectAsStateWithLifecycle()
     val micEnabled by onlineViewModel.p2pManager.micEnabled.collectAsStateWithLifecycle()
     val cameraEnabled by onlineViewModel.p2pManager.cameraEnabled.collectAsStateWithLifecycle()
     val peerName by onlineViewModel.peerName.collectAsStateWithLifecycle()
@@ -78,6 +118,17 @@ private fun PlayWithMyApp(onlineViewModel: OnlineViewModel = viewModel()) {
 
     var destination by rememberSaveable { mutableStateOf(HubDestination.HUB) }
     val strings = hubStringsFor(hubSettings.language)
+
+    LaunchedEffect(openOnlineLobbyTrigger, pendingChatPeerId) {
+        if (openOnlineLobbyTrigger > 0) {
+            destination = HubDestination.ONLINE_LOBBY
+            onlineViewModel.refreshAll()
+            if (!pendingChatPeerId.isNullOrBlank()) {
+                onlineViewModel.openChat(pendingChatPeerId)
+                onConsumePendingChatPeer()
+            }
+        }
+    }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -137,6 +188,8 @@ private fun PlayWithMyApp(onlineViewModel: OnlineViewModel = viewModel()) {
                                 PlayWithMyGame.WORDS -> HubDestination.WORDS
                                 PlayWithMyGame.FOUR -> HubDestination.FOUR
                                 PlayWithMyGame.CHECKERS -> HubDestination.CHECKERS
+                                PlayWithMyGame.DRAW -> HubDestination.DRAW
+                                PlayWithMyGame.WOW -> HubDestination.WOW
                             }
                         },
                         onOpenOnlineLobby = { destination = HubDestination.ONLINE_LOBBY },
@@ -182,6 +235,18 @@ private fun PlayWithMyApp(onlineViewModel: OnlineViewModel = viewModel()) {
                     backLabel = strings.backToHub,
                     onExitToHub = { destination = HubDestination.HUB }
                 )
+
+                HubDestination.DRAW -> DrawingGameHost(
+                    isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL,
+                    hubTheme = hubSettings.theme,
+                    onExitToHub = { destination = HubDestination.HUB }
+                )
+
+                HubDestination.WOW -> WowGameHost(
+                    isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL,
+                    hubTheme = hubSettings.theme,
+                    onExitToHub = { destination = HubDestination.HUB }
+                )
             }
         }
 
@@ -193,6 +258,7 @@ private fun PlayWithMyApp(onlineViewModel: OnlineViewModel = viewModel()) {
                     eglBaseContext = onlineViewModel.p2pManager.eglBase.eglBaseContext,
                     remoteVideoTrack = remoteVideo,
                     localVideoTrack = localVideo,
+                    remoteCameraEnabled = remoteCameraEnabled,
                     micEnabled = micEnabled,
                     cameraEnabled = cameraEnabled,
                     onToggleMic = ::toggleMic,

@@ -12,7 +12,7 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import Friendship, Invite, SessionLocal, User, init_db, utc_now
+from .models import Friendship, Invite, PendingChatFlag, SessionLocal, User, init_db, utc_now
 from .push import send_invite_push
 from .realtime import realtime
 
@@ -104,6 +104,17 @@ class MeResponse(BaseModel):
     user_id: str
     display_name: str
     status: str
+    avatar_version: int = 0
+
+
+class AvatarUpdateRequest(BaseModel):
+    avatar_b64: str = Field(..., max_length=160_000)
+
+
+class AvatarResponse(BaseModel):
+    user_id: str
+    avatar_version: int
+    avatar_b64: str | None = None
 
 
 class FcmTokenRequest(BaseModel):
@@ -118,6 +129,33 @@ class FriendItem(BaseModel):
     user_id: str
     display_name: str
     online: bool
+    avatar_version: int = 0
+    pending_messages: int = 0
+
+
+class ChatNotifyRequest(BaseModel):
+    to_user_id: str = Field(..., min_length=4, max_length=12)
+    count: int = Field(default=1, ge=1, le=500)
+
+
+class ChatAckRequest(BaseModel):
+    from_user_id: str = Field(..., min_length=4, max_length=12)
+
+
+class ChatPendingItem(BaseModel):
+    from_user_id: str
+    from_display_name: str
+    pending_count: int
+    online: bool
+
+
+class ChatSyncRequest(BaseModel):
+    peer_user_id: str = Field(..., min_length=4, max_length=12)
+
+
+class ChatSyncResponse(BaseModel):
+    room_id: str
+    peer_online: bool
 
 
 class CreateInviteRequest(BaseModel):
@@ -174,6 +212,45 @@ def get_me(user: User = Depends(get_current_user)):
         user_id=user.id,
         display_name=user.display_name,
         status=user.status,
+        avatar_version=user.avatar_version or 0,
+    )
+
+
+@app.put("/api/me/avatar")
+def update_avatar(
+    req: AvatarUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    cleaned = req.avatar_b64.strip()
+    user.avatar_b64 = cleaned if cleaned else None
+    user.avatar_version = (user.avatar_version or 0) + 1
+    db.commit()
+    return {"avatar_version": user.avatar_version}
+
+
+@app.get("/api/users/{target_id}/avatar", response_model=AvatarResponse)
+def get_user_avatar(
+    target_id: str,
+    user: User = Depends(require_approved_user),
+    db: Session = Depends(get_db),
+):
+    tid = target_id.strip().upper()
+    if tid != user.id:
+        is_friend = (
+            db.query(Friendship)
+            .filter(Friendship.user_id == user.id, Friendship.friend_id == tid)
+            .first()
+        )
+        if is_friend is None:
+            raise HTTPException(status_code=403, detail="Not a friend")
+    target = db.get(User, tid)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return AvatarResponse(
+        user_id=target.id,
+        avatar_version=target.avatar_version or 0,
+        avatar_b64=target.avatar_b64,
     )
 
 
@@ -203,11 +280,17 @@ def list_friends(
         .order_by(User.display_name.asc())
         .all()
     )
+    pending_map = {
+        row.from_user_id: row.pending_count
+        for row in db.query(PendingChatFlag).filter(PendingChatFlag.to_user_id == user.id).all()
+    }
     return [
         FriendItem(
             user_id=friend.id,
             display_name=friend.display_name,
             online=realtime.is_online(friend.id),
+            avatar_version=friend.avatar_version or 0,
+            pending_messages=pending_map.get(friend.id, 0),
         )
         for friend in rows
     ]
@@ -249,6 +332,8 @@ def add_friend_by_id(
         user_id=target.id,
         display_name=target.display_name,
         online=realtime.is_online(target.id),
+        avatar_version=target.avatar_version or 0,
+        pending_messages=0,
     )
 
 
@@ -424,6 +509,126 @@ async def decline_invite(
     return response
 
 
+# --- P2P Chat Flags & Sync Signaling (ZERO message content stored on server) ---
+
+
+def _chat_room_id(user_a: str, user_b: str) -> str:
+    a, b = sorted([user_a.upper(), user_b.upper()])
+    return f"chat:{a}:{b}"
+
+
+@app.post("/api/chat/notify")
+async def notify_pending_chat(
+    req: ChatNotifyRequest,
+    user: User = Depends(require_approved_user),
+    db: Session = Depends(get_db),
+):
+    target_id = req.to_user_id.strip().upper()
+    is_friend = (
+        db.query(Friendship)
+        .filter(Friendship.user_id == user.id, Friendship.friend_id == target_id)
+        .first()
+    )
+    if is_friend is None:
+        raise HTTPException(status_code=403, detail="You can only message users from your friends list")
+
+    flag = (
+        db.query(PendingChatFlag)
+        .filter(PendingChatFlag.from_user_id == user.id, PendingChatFlag.to_user_id == target_id)
+        .first()
+    )
+    now = utc_now()
+    if flag is None:
+        flag = PendingChatFlag(
+            from_user_id=user.id,
+            to_user_id=target_id,
+            pending_count=req.count,
+            updated_at=now,
+        )
+        db.add(flag)
+    else:
+        flag.pending_count = max(flag.pending_count + 1, req.count)
+        flag.updated_at = now
+    db.commit()
+
+    await realtime.notify_user(
+        target_id,
+        {
+            "type": "chat_pending",
+            "from_user_id": user.id,
+            "from_display_name": user.display_name,
+            "pending_count": flag.pending_count,
+        },
+    )
+    return {"status": "flagged", "pending_count": flag.pending_count}
+
+
+@app.get("/api/chat/pending", response_model=list[ChatPendingItem])
+def list_pending_chats(
+    user: User = Depends(require_approved_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(PendingChatFlag, User.display_name)
+        .join(User, User.id == PendingChatFlag.from_user_id)
+        .filter(PendingChatFlag.to_user_id == user.id)
+        .order_by(PendingChatFlag.updated_at.desc())
+        .all()
+    )
+    return [
+        ChatPendingItem(
+            from_user_id=flag.from_user_id,
+            from_display_name=name,
+            pending_count=flag.pending_count,
+            online=realtime.is_online(flag.from_user_id),
+        )
+        for flag, name in rows
+    ]
+
+
+@app.post("/api/chat/ack")
+def ack_pending_chat(
+    req: ChatAckRequest,
+    user: User = Depends(require_approved_user),
+    db: Session = Depends(get_db),
+):
+    from_id = req.from_user_id.strip().upper()
+    db.query(PendingChatFlag).filter(
+        PendingChatFlag.from_user_id == from_id,
+        PendingChatFlag.to_user_id == user.id,
+    ).delete(synchronize_session=False)
+    db.commit()
+    return {"status": "cleared"}
+
+
+@app.post("/api/chat/sync-request", response_model=ChatSyncResponse)
+async def request_chat_sync(
+    req: ChatSyncRequest,
+    user: User = Depends(require_approved_user),
+    db: Session = Depends(get_db),
+):
+    peer_id = req.peer_user_id.strip().upper()
+    is_friend = (
+        db.query(Friendship)
+        .filter(Friendship.user_id == user.id, Friendship.friend_id == peer_id)
+        .first()
+    )
+    if is_friend is None:
+        raise HTTPException(status_code=403, detail="Not a friend")
+
+    room_id = _chat_room_id(user.id, peer_id)
+    await realtime.notify_user(
+        peer_id,
+        {
+            "type": "chat_sync_request",
+            "room_id": room_id,
+            "from_user_id": user.id,
+            "from_display_name": user.display_name,
+        },
+    )
+    return ChatSyncResponse(room_id=room_id, peer_online=realtime.is_online(peer_id))
+
+
 # --- WebSockets: User Presence & WebRTC P2P Signaling ---
 
 
@@ -475,6 +680,43 @@ async def webrtc_signaling(ws: WebSocket, invite_id: str, token: str = Query(...
             await realtime.relay_signal(invite_id, user_id, data)
     except WebSocketDisconnect:
         realtime.leave_signal_room(invite_id, user_id)
+
+
+@app.websocket("/ws/chat-signal/{room_id}")
+async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(...)):
+    """Relays WebRTC SDP/ICE for silent P2P chat & media sync between two approved friends."""
+    parts = room_id.split(":")
+    if len(parts) != 3 or parts[0] != "chat":
+        await ws.close(code=4403)
+        return
+    peer_a, peer_b = parts[1].upper(), parts[2].upper()
+
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.auth_token == token, User.status == "APPROVED").first()
+        if user is None or user.id not in (peer_a, peer_b):
+            await ws.close(code=4403)
+            return
+        other_id = peer_b if user.id == peer_a else peer_a
+        is_friend = (
+            db.query(Friendship)
+            .filter(Friendship.user_id == user.id, Friendship.friend_id == other_id)
+            .first()
+        )
+        if is_friend is None:
+            await ws.close(code=4403)
+            return
+        user_id = user.id
+    finally:
+        db.close()
+
+    await realtime.join_signal_room(room_id, user_id, ws)
+    try:
+        while True:
+            data = await ws.receive_json()
+            await realtime.relay_signal(room_id, user_id, data)
+    except WebSocketDisconnect:
+        realtime.leave_signal_room(room_id, user_id)
 
 
 # --- Admin Panel (HTTP Basic Auth) ---

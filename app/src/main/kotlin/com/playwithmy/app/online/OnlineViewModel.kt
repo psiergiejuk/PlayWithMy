@@ -1,9 +1,15 @@
 package com.playwithmy.app.online
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.playwithmy.app.ui.PlayWithMyGame
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -15,8 +21,12 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 
 enum class OnlinePlayMode {
     VS_FRIEND,
@@ -34,11 +44,18 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     private val repository = OnlineRepository(application.applicationContext)
     private val api = PlayWithMyApi()
+    private val localDb = LocalOnlineDb(application.applicationContext)
 
     val profile: StateFlow<OnlineProfile> = repository.profileFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = OnlineProfile()
+    )
+
+    val activeBgSyncEnabled: StateFlow<Boolean> = repository.activeBgSyncFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = false
     )
 
     private val _friends = MutableStateFlow<List<FriendDto>>(emptyList())
@@ -50,8 +67,26 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private val _outgoingInvite = MutableStateFlow<InviteDto?>(null)
     val outgoingInvite: StateFlow<InviteDto?> = _outgoingInvite.asStateFlow()
 
+    private val _peerUserId = MutableStateFlow("")
+    val peerUserId: StateFlow<String> = _peerUserId.asStateFlow()
+
     private val _peerName = MutableStateFlow("")
     val peerName: StateFlow<String> = _peerName.asStateFlow()
+
+    private val _avatarPaths = MutableStateFlow<Map<String, String>>(emptyMap())
+    val avatarPaths: StateFlow<Map<String, String>> = _avatarPaths.asStateFlow()
+
+    private val _chatSummaries = MutableStateFlow<Map<String, ChatPeerSummary>>(emptyMap())
+    val chatSummaries: StateFlow<Map<String, ChatPeerSummary>> = _chatSummaries.asStateFlow()
+
+    private val _activeChatPeerId = MutableStateFlow<String?>(null)
+    val activeChatPeerId: StateFlow<String?> = _activeChatPeerId.asStateFlow()
+
+    private val _activeChatMessages = MutableStateFlow<List<ChatMessageEntity>>(emptyList())
+    val activeChatMessages: StateFlow<List<ChatMessageEntity>> = _activeChatMessages.asStateFlow()
+
+    private val _activePeerStats = MutableStateFlow(PeerGameStatsSummary())
+    val activePeerStats: StateFlow<PeerGameStatsSummary> = _activePeerStats.asStateFlow()
 
     private val _isHost = MutableStateFlow(false)
     val isHost: StateFlow<Boolean> = _isHost.asStateFlow()
@@ -74,8 +109,32 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         onDataMessage = { json -> handleIncomingP2pJson(json) }
     )
 
+    val chatSyncManager = P2pChatSyncManager(
+        context = application.applicationContext,
+        api = api,
+        db = localDb,
+        onIncomingMessage = { entity -> handleIncomingChatEntity(entity) },
+        onMessageDelivered = { peerId, _ -> refreshChatState(peerId) }
+    )
+
     private var userSocket: WebSocket? = null
     private var countdownJob: Job? = null
+
+    init {
+        InviteNotificationHelper.ensureChannel(application.applicationContext)
+        viewModelScope.launch(Dispatchers.IO) {
+            _chatSummaries.value = localDb.getChatSummaries()
+        }
+        viewModelScope.launch {
+            repository.profileFlow.collect { current ->
+                if (current.isRegistered && current.isApproved) {
+                    openUserSocketIfNeeded(current.authToken)
+                    loadCachedAvatar(current.userId)
+                    BackgroundSyncCoordinator.ensureDefaultWorkScheduled(getApplication())
+                }
+            }
+        }
+    }
 
     fun ensureConnected() {
         val current = profile.value
@@ -112,10 +171,20 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     repository.saveProfile(fresh)
                     if (fresh.isApproved) {
                         openUserSocketIfNeeded(fresh.authToken)
+                        syncAvatarIfNeeded(fresh.authToken, fresh.userId, fresh.avatarVersion)
                         runCatching { api.listFriends(fresh.authToken) }
-                            .onSuccess { _friends.value = it }
+                            .onSuccess { list ->
+                                _friends.value = list
+                                list.forEach { f ->
+                                    syncAvatarIfNeeded(fresh.authToken, f.userId, f.avatarVersion)
+                                    if (f.pendingMessages > 0 && f.online) {
+                                        triggerP2pChatSync(fresh.authToken, fresh.userId, f.userId)
+                                    }
+                                }
+                            }
                         runCatching { api.listIncomingInvites(fresh.authToken) }
                             .onSuccess { _incomingInvites.value = it }
+                        _chatSummaries.value = withContext(Dispatchers.IO) { localDb.getChatSummaries() }
                     }
                 }
                 .onFailure { err ->
@@ -162,6 +231,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { api.sendInvite(token, friend.userId) }
                 .onSuccess { invite ->
                     _outgoingInvite.value = invite
+                    _peerUserId.value = friend.userId
                     _peerName.value = friend.displayName
                     startOutgoingCountdown(invite)
                 }
@@ -175,12 +245,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun acceptInvite(invite: InviteDto) {
         val token = profile.value.authToken
         if (token.isBlank()) return
+        InviteNotificationHelper.cancelInviteNotification(getApplication(), invite.inviteId)
         viewModelScope.launch {
             _isBusy.value = true
             _statusMessage.value = null
             runCatching { api.acceptInvite(token, invite.inviteId) }
                 .onSuccess {
                     _incomingInvites.value = _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
+                    _peerUserId.value = invite.fromUserId
                     _peerName.value = invite.fromDisplayName.ifBlank { invite.fromUserId }
                     _isHost.value = false
                     p2pManager.startSession(
@@ -200,6 +272,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun declineInvite(invite: InviteDto) {
         val token = profile.value.authToken
         if (token.isBlank()) return
+        InviteNotificationHelper.cancelInviteNotification(getApplication(), invite.inviteId)
         viewModelScope.launch {
             runCatching { api.declineInvite(token, invite.inviteId) }
             _incomingInvites.value = _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
@@ -258,12 +331,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     remainingSeconds = obj.optInt("remaining_seconds", 120)
                 )
                 _incomingInvites.value = listOf(invite) + _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
+                InviteNotificationHelper.showInviteNotification(getApplication(), invite)
             }
             "invite_accepted" -> {
                 val inviteId = event.optString("invite_id")
+                val byUserId = event.optString("by_user_id")
                 val byName = event.optString("by_display_name")
                 countdownJob?.cancel()
                 _outgoingInvite.value = null
+                if (byUserId.isNotBlank()) _peerUserId.value = byUserId
                 if (byName.isNotBlank()) _peerName.value = byName
                 _isHost.value = true
                 p2pManager.startSession(
@@ -276,6 +352,37 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 countdownJob?.cancel()
                 _outgoingInvite.value = null
                 _statusMessage.value = "Zaproszenie zostało odrzucone / Invite declined"
+            }
+            "chat_pending" -> {
+                val fromId = event.optString("from_user_id")
+                val fromName = event.optString("from_display_name", fromId)
+                val myId = profile.value.userId
+                if (fromId.isNotBlank() && myId.isNotBlank()) {
+                    viewModelScope.launch {
+                        triggerP2pChatSync(token, myId, fromId)
+                    }
+                    if (_activeChatPeerId.value != fromId.uppercase()) {
+                        InviteNotificationHelper.showChatNotification(
+                            context = getApplication(),
+                            peerId = fromId,
+                            peerName = fromName,
+                            previewText = "Nowa wiadomość P2P / New P2P message"
+                        )
+                    }
+                }
+            }
+            "chat_sync_request" -> {
+                val roomId = event.optString("room_id")
+                val fromId = event.optString("from_user_id")
+                val myId = profile.value.userId
+                if (roomId.isNotBlank() && fromId.isNotBlank() && myId.isNotBlank()) {
+                    chatSyncManager.connectForPeer(
+                        authToken = token,
+                        myUserId = myId,
+                        peerUserId = fromId,
+                        roomId = roomId
+                    )
+                }
             }
         }
     }
@@ -312,11 +419,274 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openChat(peerId: String) {
+        val normalized = peerId.uppercase()
+        _activeChatPeerId.value = normalized
+        InviteNotificationHelper.cancelChatNotification(getApplication(), normalized)
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.markPeerRead(normalized)
+            refreshChatState(normalized)
+            _activePeerStats.value = localDb.getPeerStatsSummary(normalized)
+            val current = profile.value
+            if (current.isApproved) {
+                triggerP2pChatSync(current.authToken, current.userId, normalized)
+            }
+        }
+    }
+
+    fun closeChat() {
+        _activeChatPeerId.value = null
+    }
+
+    fun sendChatText(peerId: String, rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        val normalized = peerId.uppercase()
+        val msg = ChatMessageEntity(
+            id = UUID.randomUUID().toString(),
+            peerId = normalized,
+            direction = ChatDirection.OUT,
+            type = ChatMessageType.TEXT,
+            text = text,
+            timestamp = System.currentTimeMillis(),
+            status = ChatDeliveryStatus.PENDING,
+            isRead = true
+        )
+        enqueueAndDeliverChat(normalized, msg)
+    }
+
+    fun sendChatMedia(peerId: String, uri: Uri) {
+        val normalized = peerId.uppercase()
+        viewModelScope.launch(Dispatchers.IO) {
+            val cr = getApplication<Application>().contentResolver
+            val mime = cr.getType(uri) ?: "application/octet-stream"
+            val fileName = queryDisplayName(uri) ?: "attachment_${System.currentTimeMillis()}"
+            val msgId = UUID.randomUUID().toString()
+            val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val destFile = File(localDb.getChatMediaDir(), "${msgId}_$safeName")
+
+            val copied = runCatching {
+                cr.openInputStream(uri)?.use { input ->
+                    destFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                destFile.exists() && destFile.length() > 0L
+            }.getOrDefault(false)
+
+            if (!copied) {
+                _statusMessage.value = "Nie udało się odczytać pliku / Could not read file"
+                return@launch
+            }
+
+            val msgType = when {
+                mime.startsWith("image/") -> ChatMessageType.IMAGE
+                mime.startsWith("video/") -> ChatMessageType.VIDEO
+                else -> ChatMessageType.FILE
+            }
+
+            val msg = ChatMessageEntity(
+                id = msgId,
+                peerId = normalized,
+                direction = ChatDirection.OUT,
+                type = msgType,
+                text = "",
+                localPath = destFile.absolutePath,
+                fileName = fileName,
+                mimeType = mime,
+                fileSize = destFile.length(),
+                timestamp = System.currentTimeMillis(),
+                status = ChatDeliveryStatus.PENDING,
+                isRead = true
+            )
+            enqueueAndDeliverChat(normalized, msg)
+        }
+    }
+
+    private fun enqueueAndDeliverChat(peerId: String, msg: ChatMessageEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.insertOrIgnoreMessage(msg)
+            refreshChatState(peerId)
+            val current = profile.value
+            if (!current.isApproved) return@launch
+
+            if (chatSyncManager.connectedPeerId.value == peerId) {
+                chatSyncManager.flushPendingOutgoing(peerId)
+            } else {
+                val pendingCount = localDb.getPendingOutgoing(peerId).size
+                runCatching { api.notifyPendingChat(current.authToken, peerId, pendingCount) }
+                triggerP2pChatSync(current.authToken, current.userId, peerId)
+            }
+        }
+    }
+
+    private suspend fun triggerP2pChatSync(token: String, myUserId: String, peerUserId: String) {
+        runCatching { api.requestChatSync(token, peerUserId) }
+            .onSuccess { sync ->
+                if (sync.peerOnline) {
+                    chatSyncManager.connectForPeer(
+                        authToken = token,
+                        myUserId = myUserId,
+                        peerUserId = peerUserId,
+                        roomId = sync.roomId
+                    )
+                }
+            }
+    }
+
+    private fun handleIncomingChatEntity(entity: ChatMessageEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val isViewingThisChat = _activeChatPeerId.value == entity.peerId.uppercase()
+            if (isViewingThisChat) {
+                localDb.markPeerRead(entity.peerId)
+            }
+            refreshChatState(entity.peerId)
+            val token = profile.value.authToken
+            if (token.isNotBlank()) {
+                runCatching { api.ackPendingChat(token, entity.peerId) }
+            }
+            if (!isViewingThisChat) {
+                val senderName = _friends.value.firstOrNull {
+                    it.userId.equals(entity.peerId, ignoreCase = true)
+                }?.displayName ?: entity.peerId
+                val preview = when (entity.type) {
+                    ChatMessageType.TEXT, ChatMessageType.GAME_RESULT -> entity.text
+                    ChatMessageType.IMAGE -> "📷 Zdjęcie / Photo"
+                    ChatMessageType.VIDEO -> "🎬 Wideo / Video"
+                    ChatMessageType.FILE -> "📎 ${entity.fileName ?: "Plik"}"
+                }
+                InviteNotificationHelper.showChatNotification(
+                    context = getApplication(),
+                    peerId = entity.peerId,
+                    peerName = senderName,
+                    previewText = preview
+                )
+            }
+        }
+    }
+
+    private fun refreshChatState(peerId: String) {
+        val normalized = peerId.uppercase()
+        _chatSummaries.value = localDb.getChatSummaries()
+        if (_activeChatPeerId.value == normalized) {
+            _activeChatMessages.value = localDb.getMessagesForPeer(normalized)
+        }
+    }
+
+    fun uploadMyAvatar(uri: Uri) {
+        val current = profile.value
+        if (!current.isRegistered) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val jpegBytes = compressAvatarToJpeg(uri)
+            if (jpegBytes == null) {
+                _statusMessage.value = "Nie udało się wczytać zdjęcia / Could not load image"
+                return@launch
+            }
+            val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+            runCatching { api.uploadAvatar(current.authToken, b64) }
+                .onSuccess { newVersion ->
+                    val path = localDb.saveAvatarBytes(current.userId, newVersion, jpegBytes)
+                    repository.saveProfile(current.copy(avatarVersion = newVersion))
+                    _avatarPaths.value = _avatarPaths.value + (current.userId.uppercase() to path)
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.message ?: "Avatar upload failed"
+                }
+        }
+    }
+
+    private fun loadCachedAvatar(userId: String) {
+        if (userId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            localDb.getCachedAvatar(userId)?.let { (_, path) ->
+                _avatarPaths.value = _avatarPaths.value + (userId.uppercase() to path)
+            }
+        }
+    }
+
+    private fun syncAvatarIfNeeded(token: String, userId: String, serverVersion: Int) {
+        if (serverVersion <= 0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = localDb.getCachedAvatar(userId)
+            if (cached != null && cached.first >= serverVersion) {
+                _avatarPaths.value = _avatarPaths.value + (userId.uppercase() to cached.second)
+                return@launch
+            }
+            runCatching { api.getUserAvatar(token, userId) }
+                .onSuccess { dto ->
+                    val b64 = dto.avatarBase64 ?: return@onSuccess
+                    val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return@onSuccess
+                    val path = localDb.saveAvatarBytes(userId, dto.avatarVersion, bytes)
+                    _avatarPaths.value = _avatarPaths.value + (userId.uppercase() to path)
+                }
+        }
+    }
+
+    fun recordOnlineGameResult(
+        game: PlayWithMyGame,
+        mode: OnlinePlayMode,
+        outcome: OnlineGameOutcome,
+        durationSeconds: Long,
+        detailCount: Int
+    ) {
+        val pid = _peerUserId.value.uppercase()
+        if (pid.isBlank()) return
+        val pname = _peerName.value.ifBlank { pid }
+        viewModelScope.launch(Dispatchers.IO) {
+            val stat = OnlineGameStatEntity(
+                id = UUID.randomUUID().toString(),
+                peerId = pid,
+                peerName = pname,
+                game = game.name,
+                mode = mode.name,
+                outcome = outcome,
+                durationSeconds = durationSeconds,
+                detailCount = detailCount,
+                timestamp = System.currentTimeMillis()
+            )
+            localDb.insertGameResult(stat)
+            if (_activeChatPeerId.value == pid) {
+                _activePeerStats.value = localDb.getPeerStatsSummary(pid)
+            }
+        }
+    }
+
+    fun setActiveBgSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setActiveBgSync(enabled)
+            BackgroundSyncCoordinator.applySyncMode(getApplication(), enabled)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        val cr = getApplication<Application>().contentResolver
+        return runCatching {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun compressAvatarToJpeg(uri: Uri): ByteArray? = runCatching {
+        val cr = getApplication<Application>().contentResolver
+        val raw = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+        val size = minOf(raw.width, raw.height)
+        val x = (raw.width - size) / 2
+        val y = (raw.height - size) / 2
+        val square = Bitmap.createBitmap(raw, x, y, size, size)
+        val scaled = Bitmap.createScaledBitmap(square, 256, 256, true)
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        if (scaled !== square) scaled.recycle()
+        if (square !== raw) square.recycle()
+        raw.recycle()
+        out.toByteArray()
+    }.getOrNull()
+
     override fun onCleared() {
         super.onCleared()
         countdownJob?.cancel()
         userSocket?.close(1000, "ViewModel cleared")
         userSocket = null
+        chatSyncManager.release()
         p2pManager.release()
     }
 }

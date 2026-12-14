@@ -57,6 +57,18 @@ fun OnlineGameHost(
             hubTheme = hubTheme,
             onlineViewModel = onlineViewModel
         )
+        PlayWithMyGame.DRAW -> OnlineDrawingCoopGame(
+            activeGame = activeGame,
+            hubLanguage = hubLanguage,
+            hubTheme = hubTheme,
+            onlineViewModel = onlineViewModel
+        )
+        PlayWithMyGame.WOW -> OnlineWowCoopGame(
+            activeGame = activeGame,
+            hubLanguage = hubLanguage,
+            hubTheme = hubTheme,
+            onlineViewModel = onlineViewModel
+        )
     }
 }
 
@@ -83,6 +95,42 @@ private fun OnlineFourGame(
     }
     var state by remember(activeGame) { mutableStateOf(controller.state) }
     var isAiThinking by remember { mutableStateOf(false) }
+    var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
+    val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.isGameOver) {
+        if (state.isGameOver && !recordedGameOver) {
+            recordedGameOver = true
+            val outcome = when (state.status) {
+                com.fouronly.core.GameStatus.DRAW -> OnlineGameOutcome.DRAW
+                com.fouronly.core.GameStatus.PLAYER_1_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU || activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                com.fouronly.core.GameStatus.PLAYER_2_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.VS_FRIEND && !activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                else -> OnlineGameOutcome.DRAW
+            }
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.FOUR,
+                mode = activeGame.mode,
+                outcome = outcome,
+                durationSeconds = elapsed,
+                detailCount = state.moveHistory.size
+            )
+        } else if (!state.isGameOver) {
+            recordedGameOver = false
+        }
+    }
 
     fun triggerHostAiIfNeeded() {
         if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU &&
@@ -194,6 +242,42 @@ private fun OnlineCheckersGame(
     }
     var state by remember(activeGame) { mutableStateOf(controller.state) }
     var isAiThinking by remember { mutableStateOf(false) }
+    var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
+    val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.isGameOver) {
+        if (state.isGameOver && !recordedGameOver) {
+            recordedGameOver = true
+            val outcome = when (state.status) {
+                com.checkersonly.core.GameStatus.DRAW -> OnlineGameOutcome.DRAW
+                com.checkersonly.core.GameStatus.WHITE_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU || activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                com.checkersonly.core.GameStatus.BLACK_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.VS_FRIEND && !activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                else -> OnlineGameOutcome.DRAW
+            }
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.CHECKERS,
+                mode = activeGame.mode,
+                outcome = outcome,
+                durationSeconds = elapsed,
+                detailCount = state.history.size
+            )
+        } else if (!state.isGameOver) {
+            recordedGameOver = false
+        }
+    }
 
     fun triggerHostAiIfNeeded() {
         if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU &&
@@ -318,6 +402,25 @@ private fun OnlineWordsCoopGame(
         mutableStateOf(com.wordsonly.core.GameController(board))
     }
     var state by remember(controller) { mutableStateOf(controller.state) }
+    var recordedCompleted by remember(controller) { mutableStateOf(false) }
+    val startedAtMs = remember(controller) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.isCompleted) {
+        if (state.isCompleted && !recordedCompleted) {
+            recordedCompleted = true
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.WORDS,
+                mode = activeGame.mode,
+                outcome = OnlineGameOutcome.COMPLETED,
+                durationSeconds = elapsed,
+                detailCount = state.totalWords
+            )
+        }
+    }
+    var remoteSelection by remember(activeGame, seed) {
+        mutableStateOf<Pair<com.wordsonly.core.GridPos, com.wordsonly.core.GridPos>?>(null)
+    }
 
     LaunchedEffect(activeGame, seed) {
         if (activeGame.isHost) {
@@ -327,16 +430,26 @@ private fun OnlineWordsCoopGame(
     }
 
     LaunchedEffect(activeGame) {
-        onlineViewModel.p2pMessages.collectLatest { msg ->
+        onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "words_seed" -> {
+                    remoteSelection = null
                     seed = msg.getLong("seed")
                 }
                 "words_sel" -> {
+                    remoteSelection = null
                     val start = com.wordsonly.core.GridPos(msg.getInt("sr"), msg.getInt("sc"))
                     val end = com.wordsonly.core.GridPos(msg.getInt("er"), msg.getInt("ec"))
                     controller.submitSelection(start, end)
                     state = controller.state
+                }
+                "words_drag" -> {
+                    val start = com.wordsonly.core.GridPos(msg.getInt("sr"), msg.getInt("sc"))
+                    val end = com.wordsonly.core.GridPos(msg.getInt("er"), msg.getInt("ec"))
+                    remoteSelection = start to end
+                }
+                "words_drag_clear" -> {
+                    remoteSelection = null
                 }
             }
         }
@@ -384,6 +497,21 @@ private fun OnlineWordsCoopGame(
                     )
                 }
                 res
+            },
+            remoteDragSelection = remoteSelection,
+            onActiveSelectionChanged = { start, end ->
+                if (start != null && end != null) {
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "words_drag")
+                            .put("sr", start.row)
+                            .put("sc", start.col)
+                            .put("er", end.row)
+                            .put("ec", end.col)
+                    )
+                } else {
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "words_drag_clear"))
+                }
             }
         )
     }
@@ -409,6 +537,25 @@ private fun OnlineSudokuCoopGame(
         )
     }
     var state by remember(controller) { mutableStateOf(controller.state) }
+    var recordedCompleted by remember(controller) { mutableStateOf(false) }
+    val startedAtMs = remember(controller) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.status) {
+        if (state.status == com.sudokuonly.core.model.GameStatus.WON && !recordedCompleted) {
+            recordedCompleted = true
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.SUDOKU,
+                mode = activeGame.mode,
+                outcome = OnlineGameOutcome.COMPLETED,
+                durationSeconds = elapsed,
+                detailCount = state.mistakes
+            )
+        }
+    }
+    var remoteSelected by remember(activeGame, seed) {
+        mutableStateOf<com.sudokuonly.core.model.Position?>(null)
+    }
 
     LaunchedEffect(activeGame, seed) {
         if (activeGame.isHost) {
@@ -418,16 +565,31 @@ private fun OnlineSudokuCoopGame(
     }
 
     LaunchedEffect(activeGame) {
-        onlineViewModel.p2pMessages.collectLatest { msg ->
+        onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "sudoku_seed" -> {
+                    remoteSelected = null
                     seed = msg.getLong("seed")
+                }
+                "sudoku_select" -> {
+                    val r = msg.optInt("r", -1)
+                    val c = msg.optInt("c", -1)
+                    remoteSelected = if (r in 0..8 && c in 0..8) {
+                        com.sudokuonly.core.model.Position(r, c)
+                    } else {
+                        null
+                    }
                 }
                 "sudoku_cell" -> {
                     val pos = com.sudokuonly.core.model.Position(msg.getInt("r"), msg.getInt("c"))
                     val value = msg.getInt("v")
+                    val prevSelected = controller.state.selectedPosition
                     controller.selectCell(pos)
                     if (value == 0) controller.eraseSelected() else controller.inputNumber(value)
+                    if (prevSelected != null) {
+                        controller.selectCell(prevSelected)
+                    }
+                    remoteSelected = pos
                     state = controller.state
                 }
             }
@@ -452,6 +614,12 @@ private fun OnlineSudokuCoopGame(
                 onSelectCell = { pos ->
                     controller.selectCell(pos)
                     state = controller.state
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "sudoku_select")
+                            .put("r", pos.row)
+                            .put("c", pos.col)
+                    )
                 },
                 onInputNumber = { num ->
                     val sel = state.selectedPosition
@@ -507,8 +675,223 @@ private fun OnlineSudokuCoopGame(
                     onlineViewModel.sendP2pMessage(JSONObject().put("type", "sudoku_seed").put("seed", nextSeed))
                 },
                 onOpenSettings = {},
-                onBackHome = { onlineViewModel.returnToSharedLobby(notifyPeer = true) }
+                onBackHome = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+                remoteSelectedPosition = remoteSelected
             )
         }
+    }
+}
+
+@Composable
+private fun OnlineDrawingCoopGame(
+    activeGame: ActiveOnlineGame,
+    hubLanguage: HubLanguage,
+    hubTheme: HubTheme,
+    onlineViewModel: OnlineViewModel
+) {
+    val controller = remember(activeGame) { com.drawonly.app.ui.DrawingBoardController() }
+    var strokes by remember(activeGame) { mutableStateOf<List<com.drawonly.app.ui.DrawStroke>>(emptyList()) }
+    var canUndo by remember(activeGame) { mutableStateOf(false) }
+    var canRedo by remember(activeGame) { mutableStateOf(false) }
+    var remoteLiveStroke by remember(activeGame) { mutableStateOf<com.drawonly.app.ui.DrawStroke?>(null) }
+
+    fun syncState() {
+        strokes = controller.strokes
+        canUndo = controller.canUndo
+        canRedo = controller.canRedo
+    }
+
+    LaunchedEffect(activeGame) {
+        onlineViewModel.p2pMessages.collect { msg ->
+            when (msg.optString("type")) {
+                "draw_live" -> {
+                    val strokeObj = msg.optJSONObject("stroke")
+                    remoteLiveStroke = strokeObj?.let { com.drawonly.app.ui.DrawStroke.fromJson(it) }
+                }
+                "draw_live_clear" -> {
+                    remoteLiveStroke = null
+                }
+                "draw_stroke" -> {
+                    remoteLiveStroke = null
+                    val strokeObj = msg.optJSONObject("stroke") ?: return@collect
+                    val stroke = com.drawonly.app.ui.DrawStroke.fromJson(strokeObj) ?: return@collect
+                    controller.addStroke(stroke)
+                    syncState()
+                }
+                "draw_undo" -> {
+                    val strokeId = msg.optString("id")
+                    if (strokeId.isNotBlank()) {
+                        controller.undoById(strokeId)
+                    } else {
+                        controller.undo()
+                    }
+                    syncState()
+                }
+                "draw_clear" -> {
+                    remoteLiveStroke = null
+                    controller.clear()
+                    syncState()
+                }
+            }
+        }
+    }
+
+    com.playwithmy.app.ui.PlayWithMyTheme(hubTheme) {
+        com.drawonly.app.ui.DrawingScreen(
+            isPl = hubLanguage == HubLanguage.PL,
+            strokes = strokes,
+            canUndo = canUndo,
+            canRedo = canRedo,
+            remoteLiveStroke = remoteLiveStroke,
+            isOnlineCoop = true,
+            onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+            onCommitStroke = { stroke ->
+                controller.addStroke(stroke)
+                syncState()
+                onlineViewModel.sendP2pMessage(
+                    JSONObject()
+                        .put("type", "draw_stroke")
+                        .put("stroke", stroke.toJson())
+                )
+            },
+            onLiveStrokeChanged = { live ->
+                if (live != null) {
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "draw_live")
+                            .put("stroke", live.toJson())
+                    )
+                } else {
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "draw_live_clear"))
+                }
+            },
+            onUndo = {
+                val removed = controller.undo()
+                syncState()
+                if (removed != null) {
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "draw_undo")
+                            .put("id", removed.id)
+                    )
+                }
+            },
+            onRedo = {
+                val restored = controller.redo()
+                syncState()
+                if (restored != null) {
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "draw_stroke")
+                            .put("stroke", restored.toJson())
+                    )
+                }
+            },
+            onClear = {
+                controller.clear()
+                syncState()
+                onlineViewModel.sendP2pMessage(JSONObject().put("type", "draw_clear"))
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnlineWowCoopGame(
+    activeGame: ActiveOnlineGame,
+    hubLanguage: HubLanguage,
+    hubTheme: HubTheme,
+    onlineViewModel: OnlineViewModel
+) {
+    val lang = if (hubLanguage == HubLanguage.PL) com.wordsonly.core.Language.PL else com.wordsonly.core.Language.EN
+    var seed by remember(activeGame) { mutableLongStateOf(if (activeGame.isHost) Random.nextLong() else 42L) }
+    val controller = remember(seed, lang) {
+        val level = com.wordsonly.core.WordsOfWondersGenerator(Random(seed)).generate(lang)
+        com.wordsonly.core.WordsOfWondersController(level)
+    }
+    var state by remember(controller) { mutableStateOf(controller.state) }
+    var remotePreview by remember(controller) { mutableStateOf("") }
+    var recordedCompleted by remember(controller) { mutableStateOf(false) }
+    val startedAtMs = remember(controller) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.isCompleted) {
+        if (state.isCompleted && !recordedCompleted) {
+            recordedCompleted = true
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.WOW,
+                mode = activeGame.mode,
+                outcome = OnlineGameOutcome.COMPLETED,
+                durationSeconds = elapsed,
+                detailCount = state.level.targetWords.size
+            )
+        }
+    }
+
+    LaunchedEffect(activeGame, seed) {
+        if (activeGame.isHost) {
+            delay(150L)
+            onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_seed").put("seed", seed))
+        }
+    }
+
+    LaunchedEffect(activeGame) {
+        onlineViewModel.p2pMessages.collect { msg ->
+            when (msg.optString("type")) {
+                "wow_seed" -> {
+                    remotePreview = ""
+                    seed = msg.getLong("seed")
+                }
+                "wow_word" -> {
+                    remotePreview = ""
+                    controller.submitWord(msg.optString("word"))
+                    state = controller.state
+                }
+                "wow_hint" -> {
+                    controller.revealHint()
+                    state = controller.state
+                }
+                "wow_preview" -> {
+                    remotePreview = msg.optString("word", "")
+                }
+            }
+        }
+    }
+
+    com.playwithmy.app.ui.PlayWithMyTheme(hubTheme) {
+        com.wordsonly.app.ui.WordsOfWondersScreen(
+            isPl = hubLanguage == HubLanguage.PL,
+            state = state,
+            remotePreviewWord = remotePreview,
+            onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+            onSubmitWord = { word ->
+                val res = controller.submitWord(word)
+                state = controller.state
+                if (res == com.wordsonly.core.WowSubmitOutcome.FOUND ||
+                    res == com.wordsonly.core.WowSubmitOutcome.BONUS_FOUND
+                ) {
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_word").put("word", word))
+                }
+                res
+            },
+            onLivePreviewChanged = { preview ->
+                onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_preview").put("word", preview))
+            },
+            onShuffle = {
+                controller.shuffleWheel()
+                state = controller.state
+            },
+            onHint = {
+                if (controller.revealHint() != null) {
+                    state = controller.state
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_hint"))
+                }
+            },
+            onNextPuzzle = {
+                val nextSeed = Random.nextLong()
+                seed = nextSeed
+                onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_seed").put("seed", nextSeed))
+            }
+        )
     }
 }

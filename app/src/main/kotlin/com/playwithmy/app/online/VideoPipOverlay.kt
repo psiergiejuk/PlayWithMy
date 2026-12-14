@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,7 @@ fun VideoPipOverlay(
     eglBaseContext: EglBase.Context,
     remoteVideoTrack: VideoTrack?,
     localVideoTrack: VideoTrack?,
+    remoteCameraEnabled: Boolean = true,
     micEnabled: Boolean,
     cameraEnabled: Boolean,
     onToggleMic: () -> Unit,
@@ -68,7 +70,8 @@ fun VideoPipOverlay(
     var offsetX by remember { mutableFloatStateOf(16f) }
     var offsetY by remember { mutableFloatStateOf(96f) }
 
-    val activeTrack = remoteVideoTrack ?: if (cameraEnabled) localVideoTrack else null
+    val hasRemoteVideo = remoteVideoTrack != null && remoteCameraEnabled
+    val activeTrack = if (hasRemoteVideo) remoteVideoTrack else if (cameraEnabled) localVideoTrack else null
 
     Surface(
         modifier = modifier
@@ -165,15 +168,18 @@ private fun WebRtcVideoView(
     mirror: Boolean,
     modifier: Modifier = Modifier
 ) {
-    var rendererRef: SurfaceViewRenderer? = remember { null }
+    var renderer by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
 
-    DisposableEffect(videoTrack) {
+    DisposableEffect(renderer, videoTrack) {
+        val currentRenderer = renderer
+        if (currentRenderer != null) {
+            runCatching { videoTrack.addSink(currentRenderer) }
+        }
         onDispose {
-            rendererRef?.let { renderer ->
-                runCatching { videoTrack.removeSink(renderer) }
-                runCatching { renderer.release() }
+            if (currentRenderer != null) {
+                runCatching { videoTrack.removeSink(currentRenderer) }
+                runCatching { currentRenderer.clearImage() }
             }
-            rendererRef = null
         }
     }
 
@@ -185,12 +191,22 @@ private fun WebRtcVideoView(
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 setMirror(mirror)
                 setEnableHardwareScaler(true)
-                videoTrack.addSink(this)
-                rendererRef = this
+                setZOrderMediaOverlay(true)
+                renderer = this
             }
         },
-        update = { renderer ->
-            renderer.setMirror(mirror)
+        update = { view ->
+            view.setMirror(mirror)
+            if (renderer !== view) {
+                renderer = view
+            }
+        },
+        onRelease = { view ->
+            runCatching { videoTrack.removeSink(view) }
+            runCatching { view.release() }
+            if (renderer === view) {
+                renderer = null
+            }
         }
     )
 }

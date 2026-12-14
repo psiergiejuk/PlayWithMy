@@ -8,18 +8,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -31,6 +36,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -158,149 +165,257 @@ fun GameScreen(
             )
         }
     ) { innerPadding ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            // Turn banner
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceVariant
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            val availableW = maxWidth
+            val availableH = maxHeight
+            val isWideLayout = availableW >= 600.dp || availableW > availableH * 1.15f
+            val boardAspect = state.board.cols.toFloat() / state.board.rows.toFloat()
+
+            val discColor = when {
+                state.status == GameStatus.PLAYER_1_WON -> palette.player1Disc
+                state.status == GameStatus.PLAYER_2_WON -> palette.player2Disc
+                state.currentPlayer == Player.PLAYER_1 -> palette.player1Disc
+                else -> palette.player2Disc
+            }
+
+            val turnBanner: @Composable (Modifier) -> Unit = { bannerModifier ->
+                Surface(
+                    modifier = bannerModifier,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
-                    val discColor = when {
-                        state.status == GameStatus.PLAYER_1_WON -> palette.player1Disc
-                        state.status == GameStatus.PLAYER_2_WON -> palette.player2Disc
-                        state.currentPlayer == Player.PLAYER_1 -> palette.player1Disc
-                        else -> palette.player2Disc
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(discColor)
+                        )
+                        Text(
+                            text = turnText,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(discColor)
-                    )
-                    Text(
-                        text = turnText,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
                 }
             }
 
-            // Hint column arrow row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(24.dp)
-            ) {
-                for (c in 0 until state.board.cols) {
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (state.hintColumn == c && !state.isPaused && !state.isGameOver) {
-                            Icon(
-                                imageVector = Icons.Default.ArrowDownward,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
+            val hintArrows: @Composable (Modifier) -> Unit = { arrowsModifier ->
+                Row(
+                    modifier = arrowsModifier.height(24.dp)
+                ) {
+                    for (c in 0 until state.board.cols) {
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (state.hintColumn == c && !state.isPaused && !state.isGameOver) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowDownward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Connect Four 7x6 board (hidden while paused)
-            if (state.isPaused) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(7f / 6f),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            val boardSlot: @Composable (Modifier) -> Unit = { boardModifier ->
+                if (state.isPaused) {
+                    Surface(
+                        modifier = boardModifier.aspectRatio(boardAspect),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = strings.gamePausedTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = strings.gamePausedBody,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = onTogglePause) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.resume)
+                            }
+                        }
+                    }
+                } else {
+                    ConnectFourBoardView(
+                        state = state,
+                        modifier = boardModifier,
+                        onColumnTapped = { col ->
+                            val ok = onColumnTapped(col)
+                            if (ok && settings.hapticFeedback) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    )
+                }
+            }
+
+            if (isWideLayout) {
+                // 2-pane adaptive layout for unfolded foldables, tablets, and landscape
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val boardWidth = minOf(
+                        availableW * 0.62f,
+                        (availableH - 32.dp).coerceAtLeast(180.dp) * boardAspect
+                    ).coerceAtLeast(220.dp)
+
                     Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.width(boardWidth),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = strings.gamePausedTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = strings.gamePausedBody,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = onTogglePause) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.resume)
+                        hintArrows(Modifier.fillMaxWidth())
+                        boardSlot(Modifier.fillMaxWidth())
+                    }
+
+                    Card(
+                        modifier = Modifier
+                            .widthIn(min = 220.dp, max = 320.dp)
+                            .fillMaxHeight(0.9f),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            turnBanner(Modifier.fillMaxWidth())
+
+                            Spacer(Modifier.weight(1f))
+
+                            OutlinedButton(
+                                onClick = onUndo,
+                                enabled = !state.isPaused && !isAiThinking && state.moveHistory.isNotEmpty(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(strings.undo, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = onRequestHint,
+                                enabled = !state.isPaused && !isAiThinking && !state.isGameOver,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.Lightbulb, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("${strings.hint} (${state.hintsUsed})", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onRestart,
+                                enabled = !state.isPaused,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(strings.restart, maxLines = 1)
+                            }
                         }
                     }
                 }
             } else {
-                ConnectFourBoardView(
-                    state = state,
-                    onColumnTapped = { col ->
-                        val ok = onColumnTapped(col)
-                        if (ok && settings.hapticFeedback) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                // Compact portrait layout with bounded board height so square-ish screens never clip controls
+                val boardWidth = minOf(
+                    availableW,
+                    (availableH - 160.dp).coerceAtLeast(180.dp) * boardAspect
+                ).coerceAtLeast(200.dp)
+
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    turnBanner(Modifier)
+
+                    hintArrows(Modifier.width(boardWidth))
+
+                    boardSlot(Modifier.width(boardWidth))
+
+                    Spacer(Modifier.height(4.dp))
+
+                    // Action toolbar: Undo, Hint, Restart
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onUndo,
+                            enabled = !state.isPaused && !isAiThinking && state.moveHistory.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.undo, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = onRequestHint,
+                            enabled = !state.isPaused && !isAiThinking && !state.isGameOver,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("${strings.hint} (${state.hintsUsed})", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onRestart,
+                            enabled = !state.isPaused,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(strings.restart, maxLines = 1)
                         }
                     }
-                )
-            }
-
-            Spacer(Modifier.height(4.dp))
-
-            // Action toolbar: Undo, Hint, Restart
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onUndo,
-                    enabled = !state.isPaused && !isAiThinking && state.moveHistory.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(strings.undo, maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = onRequestHint,
-                    enabled = !state.isPaused && !isAiThinking && !state.isGameOver,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("${strings.hint} (${state.hintsUsed})", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = onRestart,
-                    enabled = !state.isPaused,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(strings.restart, maxLines = 1)
                 }
             }
         }
@@ -336,6 +451,7 @@ fun GameScreen(
 @Composable
 private fun ConnectFourBoardView(
     state: GameState,
+    modifier: Modifier = Modifier,
     onColumnTapped: (Int) -> Unit
 ) {
     val palette = LocalFourPalette.current
@@ -356,8 +472,7 @@ private fun ConnectFourBoardView(
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .aspectRatio(board.cols.toFloat() / board.rows.toFloat()),
         shape = RoundedCornerShape(18.dp),
         color = palette.boardFrame,

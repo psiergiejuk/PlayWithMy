@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS users (
     display_name VARCHAR(64) NOT NULL,
     auth_token VARCHAR(64) NOT NULL UNIQUE,
     fcm_token VARCHAR(255) NULL,
+    avatar_b64 MEDIUMTEXT NULL,
+    avatar_version INT NOT NULL DEFAULT 0,
     status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
     created_at DATETIME NOT NULL,
     INDEX idx_users_status (status)
@@ -32,4 +34,16 @@ CREATE TABLE IF NOT EXISTS invites (
     INDEX idx_invites_expires (expires_at),
     CONSTRAINT fk_invites_from FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_invites_to FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pending_chat_flags (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    from_user_id VARCHAR(12) NOT NULL,
+    to_user_id VARCHAR(12) NOT NULL,
+    pending_count INT NOT NULL DEFAULT 1,
+    updated_at DATETIME NOT NULL,
+    UNIQUE KEY uq_pending_chat_pair (from_user_id, to_user_id),
+    INDEX idx_pending_to (to_user_id),
+    CONSTRAINT fk_pending_from FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_pending_to FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

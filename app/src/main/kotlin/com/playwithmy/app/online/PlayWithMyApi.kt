@@ -16,7 +16,27 @@ import java.util.concurrent.TimeUnit
 data class FriendDto(
     val userId: String,
     val displayName: String,
+    val online: Boolean,
+    val avatarVersion: Int = 0,
+    val pendingMessages: Int = 0
+)
+
+data class AvatarDto(
+    val userId: String,
+    val avatarVersion: Int,
+    val avatarBase64: String?
+)
+
+data class ChatPendingDto(
+    val fromUserId: String,
+    val fromDisplayName: String,
+    val pendingCount: Int,
     val online: Boolean
+)
+
+data class ChatSyncDto(
+    val roomId: String,
+    val peerOnline: Boolean
 )
 
 data class InviteDto(
@@ -70,7 +90,89 @@ class PlayWithMyApi(
             userId = json.getString("user_id"),
             displayName = json.getString("display_name"),
             authToken = token,
-            status = json.getString("status")
+            status = json.getString("status"),
+            avatarVersion = json.optInt("avatar_version", 0)
+        )
+    }
+
+    suspend fun uploadAvatar(token: String, avatarBase64: String): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("avatar_b64", avatarBase64).toString()
+        val req = Request.Builder()
+            .url("$baseUrl/api/me/avatar")
+            .header("Authorization", "Bearer $token")
+            .put(body.toRequestBody(jsonMediaType))
+            .build()
+        executeJsonObject(req).optInt("avatar_version", 0)
+    }
+
+    suspend fun getUserAvatar(token: String, userId: String): AvatarDto = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/users/${userId.trim().uppercase()}/avatar")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val json = executeJsonObject(req)
+        AvatarDto(
+            userId = json.getString("user_id"),
+            avatarVersion = json.optInt("avatar_version", 0),
+            avatarBase64 = if (json.isNull("avatar_b64")) null else json.optString("avatar_b64").takeIf { it.isNotBlank() }
+        )
+    }
+
+    suspend fun notifyPendingChat(token: String, toUserId: String, count: Int = 1) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("to_user_id", toUserId.trim().uppercase())
+            .put("count", count.coerceAtLeast(1))
+            .toString()
+        val req = Request.Builder()
+            .url("$baseUrl/api/chat/notify")
+            .header("Authorization", "Bearer $token")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        executeJsonObject(req)
+        Unit
+    }
+
+    suspend fun listPendingChats(token: String): List<ChatPendingDto> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/chat/pending")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val arr = executeJsonArray(req)
+        List(arr.length()) { i ->
+            val obj = arr.getJSONObject(i)
+            ChatPendingDto(
+                fromUserId = obj.getString("from_user_id"),
+                fromDisplayName = obj.optString("from_display_name", ""),
+                pendingCount = obj.optInt("pending_count", 1),
+                online = obj.optBoolean("online", false)
+            )
+        }
+    }
+
+    suspend fun ackPendingChat(token: String, fromUserId: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("from_user_id", fromUserId.trim().uppercase()).toString()
+        val req = Request.Builder()
+            .url("$baseUrl/api/chat/ack")
+            .header("Authorization", "Bearer $token")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        executeJsonObject(req)
+        Unit
+    }
+
+    suspend fun requestChatSync(token: String, peerUserId: String): ChatSyncDto = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("peer_user_id", peerUserId.trim().uppercase()).toString()
+        val req = Request.Builder()
+            .url("$baseUrl/api/chat/sync-request")
+            .header("Authorization", "Bearer $token")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+        val obj = executeJsonObject(req)
+        ChatSyncDto(
+            roomId = obj.getString("room_id"),
+            peerOnline = obj.optBoolean("peer_online", false)
         )
     }
 
@@ -86,7 +188,9 @@ class PlayWithMyApi(
             FriendDto(
                 userId = obj.getString("user_id"),
                 displayName = obj.getString("display_name"),
-                online = obj.optBoolean("online", false)
+                online = obj.optBoolean("online", false),
+                avatarVersion = obj.optInt("avatar_version", 0),
+                pendingMessages = obj.optInt("pending_messages", 0)
             )
         }
     }
@@ -102,7 +206,9 @@ class PlayWithMyApi(
         FriendDto(
             userId = obj.getString("user_id"),
             displayName = obj.getString("display_name"),
-            online = obj.optBoolean("online", false)
+            online = obj.optBoolean("online", false),
+            avatarVersion = obj.optInt("avatar_version", 0),
+            pendingMessages = obj.optInt("pending_messages", 0)
         )
     }
 
@@ -187,9 +293,24 @@ class PlayWithMyApi(
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
         onClosed: () -> Unit = {}
+    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/signal/$inviteId?token=$token", onSignal, onOpen, onClosed)
+
+    fun connectChatSignalSocket(
+        token: String,
+        roomId: String,
+        onSignal: (JSONObject) -> Unit,
+        onOpen: () -> Unit = {},
+        onClosed: () -> Unit = {}
+    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/chat-signal/$roomId?token=$token", onSignal, onOpen, onClosed)
+
+    private fun connectRawSignalSocket(
+        url: String,
+        onSignal: (JSONObject) -> Unit,
+        onOpen: () -> Unit = {},
+        onClosed: () -> Unit = {}
     ): WebSocket {
         val req = Request.Builder()
-            .url("$wsBaseUrl/ws/signal/$inviteId?token=$token")
+            .url(url)
             .build()
         return client.newWebSocket(
             req,

@@ -2,7 +2,8 @@ package com.wordsonly.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,12 +13,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +33,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -49,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -91,7 +97,9 @@ fun GameScreen(
     onRequestHint: () -> Unit,
     onRestart: () -> Unit,
     onNextPuzzle: () -> Unit,
-    onSubmitSelection: (GridPos, GridPos) -> SelectionResult
+    onSubmitSelection: (GridPos, GridPos) -> SelectionResult,
+    remoteDragSelection: Pair<GridPos, GridPos>? = null,
+    onActiveSelectionChanged: ((GridPos?, GridPos?) -> Unit)? = null
 ) {
     val view = LocalView.current
     DisposableEffect(settings.keepScreenOn, state.isPaused, state.isCompleted) {
@@ -146,175 +154,238 @@ fun GameScreen(
             )
         }
     ) { innerPadding ->
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         ) {
-            // Hint banner or live dragged word preview
-            val hint = state.activeHint
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    activeSelectionWord.isNotEmpty() -> {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = activeSelectionWord,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 2.sp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
-                            )
+            val availableW = maxWidth
+            val availableH = maxHeight
+            val isWideLayout = availableW >= 600.dp || availableW > availableH * 1.15f
+
+            val statusPreviewSlot: @Composable () -> Unit = {
+                val hint = state.activeHint
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        activeSelectionWord.isNotEmpty() -> {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = activeSelectionWord,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 2.sp,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+                                )
+                            }
                         }
-                    }
-                    hint != null -> {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = strings.hintMessage(hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                maxLines = 1
-                            )
+                        hint != null -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = strings.hintMessage(hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Word search board (hidden while paused)
-            if (state.isPaused) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
+            val boardSlot: @Composable (Modifier) -> Unit = { boardModifier ->
+                if (state.isPaused) {
+                    Surface(
+                        modifier = boardModifier.aspectRatio(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
-                        Text(
-                            text = strings.gamePausedTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = strings.gamePausedBody,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = onTogglePause) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.resume)
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = strings.gamePausedTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = strings.gamePausedBody,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = onTogglePause) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.resume)
+                            }
+                        }
+                    }
+                } else {
+                    WordSearchGrid(
+                        state = state,
+                        colorfulHighlights = settings.colorfulHighlights,
+                        remoteDragSelection = remoteDragSelection,
+                        modifier = boardModifier,
+                        onActiveWordChanged = { activeSelectionWord = it },
+                        onActiveSelectionChanged = onActiveSelectionChanged,
+                        onSelectionFinished = { start, end ->
+                            activeSelectionWord = ""
+                            val result = onSubmitSelection(start, end)
+                            if (settings.hapticFeedback && result.outcome == SelectionOutcome.FOUND) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                        }
+                    )
+                }
+            }
+
+            val actionToolbar: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onRequestHint,
+                        enabled = !state.isPaused && !state.isCompleted,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${strings.hint} (${state.hintsUsed})", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onRestart,
+                        enabled = !state.isPaused,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.restart, maxLines = 1)
+                    }
+                }
+            }
+
+            val wordListSlot: @Composable (Modifier) -> Unit = { listModifier ->
+                Column(
+                    modifier = listModifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        for (word in state.board.words) {
+                            val found = word in state.foundWords
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (found) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (found) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                )
+                            ) {
+                                Text(
+                                    text = word,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (found) FontWeight.Normal else FontWeight.SemiBold,
+                                    textDecoration = if (found) TextDecoration.LineThrough else TextDecoration.None,
+                                    color = if (found) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isWideLayout) {
+                // 2-pane adaptive layout for unfolded foldables, tablets, and landscape
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val boardSize = minOf(availableH, availableW * 0.60f).coerceAtLeast(240.dp)
+                    Box(
+                        modifier = Modifier.size(boardSize),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        boardSlot(Modifier.fillMaxSize())
+                    }
+
+                    Card(
+                        modifier = Modifier
+                            .weight(1f)
+                            .widthIn(min = 220.dp, max = 360.dp)
+                            .fillMaxHeight(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            statusPreviewSlot()
+                            actionToolbar()
+                            wordListSlot(Modifier.weight(1f))
                         }
                     }
                 }
             } else {
-                WordSearchGrid(
-                    state = state,
-                    colorfulHighlights = settings.colorfulHighlights,
-                    onActiveWordChanged = { activeSelectionWord = it },
-                    onSelectionFinished = { start, end ->
-                        activeSelectionWord = ""
-                        val result = onSubmitSelection(start, end)
-                        if (settings.hapticFeedback && result.outcome == SelectionOutcome.FOUND) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                    }
-                )
-            }
+                // Compact portrait layout with bounded board height so square-ish screens never clip controls
+                val boardSize = minOf(
+                    availableW,
+                    (availableH - 210.dp).coerceAtLeast(200.dp)
+                ).coerceAtLeast(200.dp)
 
-            // Action toolbar: Hint & Restart
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onRequestHint,
-                    enabled = !state.isPaused && !state.isCompleted,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(Icons.Default.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("${strings.hint} (${state.hintsUsed})")
-                }
-                OutlinedButton(
-                    onClick = onRestart,
-                    enabled = !state.isPaused,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(strings.restart)
-                }
-            }
-
-            // Target word list
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    for (word in state.board.words) {
-                        val found = word in state.foundWords
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (found) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (found) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                }
-                            )
-                        ) {
-                            Text(
-                                text = word,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (found) FontWeight.Normal else FontWeight.SemiBold,
-                                textDecoration = if (found) TextDecoration.LineThrough else TextDecoration.None,
-                                color = if (found) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
+                    statusPreviewSlot()
+                    boardSlot(Modifier.size(boardSize))
+                    actionToolbar()
+                    wordListSlot(Modifier.weight(1f))
                 }
             }
         }
@@ -356,7 +427,10 @@ fun GameScreen(
 private fun WordSearchGrid(
     state: GameState,
     colorfulHighlights: Boolean,
+    remoteDragSelection: Pair<GridPos, GridPos>? = null,
+    modifier: Modifier = Modifier,
     onActiveWordChanged: (String) -> Unit,
+    onActiveSelectionChanged: ((GridPos?, GridPos?) -> Unit)? = null,
     onSelectionFinished: (GridPos, GridPos) -> Unit
 ) {
     val palette = LocalWordsPalette.current
@@ -367,8 +441,7 @@ private fun WordSearchGrid(
     var dragEnd by remember(board) { mutableStateOf<GridPos?>(null) }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = modifier
             .aspectRatio(1f),
         shape = RoundedCornerShape(16.dp),
         color = palette.boardBackground,
@@ -417,45 +490,50 @@ private fun WordSearchGrid(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(board) {
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
-                                val cell = offsetToCell(startOffset)
-                                dragStart = cell
-                                dragEnd = cell
-                                onActiveWordChanged(board.charAt(cell).toString())
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                val start = dragStart ?: return@detectDragGestures
-                                val snapped = snapToStraightLine(start, change.position)
-                                if (snapped != dragEnd) {
-                                    dragEnd = snapped
-                                    val path = WordSearchValidator.computeLine(start, snapped, size)
-                                    val preview = if (path != null) {
-                                        WordSearchValidator.extractWord(board, path)
-                                    } else {
-                                        ""
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startCell = offsetToCell(down.position)
+                            dragStart = startCell
+                            dragEnd = startCell
+                            onActiveWordChanged(board.charAt(startCell).toString())
+                            onActiveSelectionChanged?.invoke(startCell, startCell)
+
+                            var finished = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    finished = true
+                                    break
+                                }
+                                if (change.position != change.previousPosition) {
+                                    change.consume()
+                                    val snapped = snapToStraightLine(startCell, change.position)
+                                    if (snapped != dragEnd) {
+                                        dragEnd = snapped
+                                        val path = WordSearchValidator.computeLine(startCell, snapped, size)
+                                        val preview = if (path != null) {
+                                            WordSearchValidator.extractWord(board, path)
+                                        } else {
+                                            ""
+                                        }
+                                        onActiveWordChanged(preview)
+                                        onActiveSelectionChanged?.invoke(startCell, snapped)
                                     }
-                                    onActiveWordChanged(preview)
                                 }
-                            },
-                            onDragEnd = {
-                                val start = dragStart
-                                val end = dragEnd
-                                dragStart = null
-                                dragEnd = null
-                                if (start != null && end != null) {
-                                    onSelectionFinished(start, end)
-                                } else {
-                                    onActiveWordChanged("")
-                                }
-                            },
-                            onDragCancel = {
-                                dragStart = null
-                                dragEnd = null
+                            }
+
+                            val start = dragStart
+                            val end = dragEnd
+                            dragStart = null
+                            dragEnd = null
+                            onActiveSelectionChanged?.invoke(null, null)
+                            if (finished && start != null && end != null) {
+                                onSelectionFinished(start, end)
+                            } else {
                                 onActiveWordChanged("")
                             }
-                        )
+                        }
                     }
             ) {
                 // Background grid lines, found word pills, hint highlight, and active drag pill
@@ -523,17 +601,46 @@ private fun WordSearchGrid(
                         }
                     }
 
+                    // Partner's live cell press / drag highlight (co-op)
+                    val remote = remoteDragSelection
+                    if (remote != null) {
+                        val remoteColor = Color(0xFF10B981).copy(alpha = 0.42f)
+                        if (remote.first == remote.second) {
+                            drawCircle(
+                                color = remoteColor,
+                                radius = cellW * 0.44f,
+                                center = cellCenter(remote.first)
+                            )
+                        } else {
+                            drawLine(
+                                color = remoteColor,
+                                start = cellCenter(remote.first),
+                                end = cellCenter(remote.second),
+                                strokeWidth = strokeWidth,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+
                     // Active drag pill
                     val start = dragStart
                     val end = dragEnd
                     if (start != null && end != null) {
-                        drawLine(
-                            color = palette.activeDragColor,
-                            start = cellCenter(start),
-                            end = cellCenter(end),
-                            strokeWidth = strokeWidth,
-                            cap = StrokeCap.Round
-                        )
+                        if (start == end) {
+                            drawCircle(
+                                color = palette.activeDragColor,
+                                radius = cellW * 0.44f,
+                                center = cellCenter(start)
+                            )
+                        } else {
+                            drawLine(
+                                color = palette.activeDragColor,
+                                start = cellCenter(start),
+                                end = cellCenter(end),
+                                strokeWidth = strokeWidth,
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
                 }
 

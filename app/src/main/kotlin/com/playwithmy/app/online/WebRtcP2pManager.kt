@@ -1,6 +1,7 @@
 package com.playwithmy.app.online
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +60,12 @@ class WebRtcP2pManager(
 
     private val _cameraEnabled = MutableStateFlow(false)
     val cameraEnabled: StateFlow<Boolean> = _cameraEnabled.asStateFlow()
+
+    private val _remoteCameraEnabled = MutableStateFlow(false)
+    val remoteCameraEnabled: StateFlow<Boolean> = _remoteCameraEnabled.asStateFlow()
+
+    private val pendingIceCandidates = mutableListOf<IceCandidate>()
+    private val iceLock = Any()
 
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
@@ -127,6 +134,7 @@ class WebRtcP2pManager(
                     val track = transceiver?.receiver?.track()
                     if (track is VideoTrack) {
                         _remoteVideoTrack.value = track
+                        _remoteCameraEnabled.value = true
                     }
                 }
 
@@ -134,6 +142,7 @@ class WebRtcP2pManager(
                     val track = receiver?.track()
                     if (track is VideoTrack) {
                         _remoteVideoTrack.value = track
+                        _remoteCameraEnabled.value = true
                     }
                 }
 
@@ -213,6 +222,10 @@ class WebRtcP2pManager(
                 if (type == "offer" || type == "answer" || type == "ice") {
                     // P2P renegotiation for toggling camera/mic without server!
                     handleSignalingMessage(json)
+                } else if (type == "media_state") {
+                    if (json.has("camera")) {
+                        _remoteCameraEnabled.value = json.optBoolean("camera", false)
+                    }
                 } else {
                     onDataMessage(json)
                 }
@@ -230,26 +243,54 @@ class WebRtcP2pManager(
             }
             "offer" -> {
                 val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
-                pc.setRemoteDescription(SimpleSdpObserver {
-                    pc.createAnswer(object : SdpObserver {
-                        override fun onCreateSuccess(answer: SessionDescription) {
-                            pc.setLocalDescription(SimpleSdpObserver {
-                                sendSignalOrP2p(
-                                    JSONObject()
-                                        .put("type", "answer")
-                                        .put("sdp", answer.description)
-                                )
-                            }, answer)
-                        }
-                        override fun onSetSuccess() = Unit
-                        override fun onCreateFailure(e: String?) = Unit
-                        override fun onSetFailure(e: String?) = Unit
-                    }, MediaConstraints())
-                }, sdp)
+                val acceptOffer = {
+                    pc.setRemoteDescription(SimpleSdpObserver("setRemoteOffer") {
+                        drainPendingIceCandidates(pc)
+                        pc.createAnswer(object : SdpObserver {
+                            override fun onCreateSuccess(answer: SessionDescription) {
+                                pc.setLocalDescription(SimpleSdpObserver("setLocalAnswer") {
+                                    sendSignalOrP2p(
+                                        JSONObject()
+                                            .put("type", "answer")
+                                            .put("sdp", answer.description)
+                                    )
+                                }, answer)
+                            }
+                            override fun onSetSuccess() = Unit
+                            override fun onCreateFailure(e: String?) {
+                                Log.w(TAG, "createAnswer failed: $e")
+                            }
+                            override fun onSetFailure(e: String?) {
+                                Log.w(TAG, "setLocalAnswer failed: $e")
+                            }
+                        }, MediaConstraints())
+                    }, sdp)
+                }
+
+                if (pc.signalingState() != PeerConnection.SignalingState.STABLE) {
+                    if (isHost) {
+                        // Impolite peer ignores colliding offer; polite peer will accept ours.
+                        Log.w(TAG, "Ignoring colliding offer as host (state=${pc.signalingState()})")
+                        return
+                    }
+                    // Polite peer rolls back local description before accepting remote offer.
+                    val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
+                    pc.setLocalDescription(SimpleSdpObserver("rollback") {
+                        acceptOffer()
+                    }, rollback)
+                } else {
+                    acceptOffer()
+                }
             }
             "answer" -> {
+                if (pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+                    Log.w(TAG, "Ignoring unexpected answer in state=${pc.signalingState()}")
+                    return
+                }
                 val sdp = SessionDescription(SessionDescription.Type.ANSWER, msg.getString("sdp"))
-                pc.setRemoteDescription(SimpleSdpObserver {}, sdp)
+                pc.setRemoteDescription(SimpleSdpObserver("setRemoteAnswer") {
+                    drainPendingIceCandidates(pc)
+                }, sdp)
             }
             "ice" -> {
                 val candidate = IceCandidate(
@@ -257,15 +298,28 @@ class WebRtcP2pManager(
                     msg.optInt("sdpMLineIndex"),
                     msg.optString("candidate")
                 )
-                pc.addIceCandidate(candidate)
+                if (pc.remoteDescription == null) {
+                    synchronized(iceLock) { pendingIceCandidates.add(candidate) }
+                } else {
+                    pc.addIceCandidate(candidate)
+                }
             }
         }
+    }
+
+    private fun drainPendingIceCandidates(pc: PeerConnection) {
+        val toAdd = synchronized(iceLock) {
+            val copy = pendingIceCandidates.toList()
+            pendingIceCandidates.clear()
+            copy
+        }
+        toAdd.forEach { pc.addIceCandidate(it) }
     }
 
     private fun createAndSendOffer(pc: PeerConnection) {
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(offer: SessionDescription) {
-                pc.setLocalDescription(SimpleSdpObserver {
+                pc.setLocalDescription(SimpleSdpObserver("setLocalOffer") {
                     sendSignalOrP2p(
                         JSONObject()
                             .put("type", "offer")
@@ -274,8 +328,12 @@ class WebRtcP2pManager(
                 }, offer)
             }
             override fun onSetSuccess() = Unit
-            override fun onCreateFailure(e: String?) = Unit
-            override fun onSetFailure(e: String?) = Unit
+            override fun onCreateFailure(e: String?) {
+                Log.w(TAG, "createOffer failed: $e")
+            }
+            override fun onSetFailure(e: String?) {
+                Log.w(TAG, "setLocalOffer failed: $e")
+            }
         }, MediaConstraints())
     }
 
@@ -300,11 +358,12 @@ class WebRtcP2pManager(
         val pcFactory = ensureFactory()
         if (enabled) {
             if (localAudioTrack == null) {
+                val role = if (isHost) "host" else "guest"
                 val source = pcFactory.createAudioSource(MediaConstraints())
-                val track = pcFactory.createAudioTrack("pwm-audio", source)
+                val track = pcFactory.createAudioTrack("pwm-audio-$role", source)
                 audioSource = source
                 localAudioTrack = track
-                audioSender = pc.addTrack(track, listOf("pwm-stream"))
+                audioSender = pc.addTrack(track, listOf("pwm-stream-$role"))
                 createAndSendOffer(pc)
             }
             localAudioTrack?.setEnabled(true)
@@ -330,20 +389,23 @@ class WebRtcP2pManager(
                 capturer.initialize(helper, context.applicationContext, source.capturerObserver)
                 capturer.startCapture(320, 240, 15)
 
-                val track = pcFactory.createVideoTrack("pwm-video", source)
+                val role = if (isHost) "host" else "guest"
+                val track = pcFactory.createVideoTrack("pwm-video-$role", source)
                 videoCapturer = capturer
                 surfaceTextureHelper = helper
                 videoSource = source
                 _localVideoTrack.value = track
-                videoSender = pc.addTrack(track, listOf("pwm-stream"))
+                videoSender = pc.addTrack(track, listOf("pwm-stream-$role"))
                 createAndSendOffer(pc)
             } else {
                 _localVideoTrack.value?.setEnabled(true)
             }
             _cameraEnabled.value = true
+            sendJson(JSONObject().put("type", "media_state").put("camera", true))
         } else {
             _localVideoTrack.value?.setEnabled(false)
             _cameraEnabled.value = false
+            sendJson(JSONObject().put("type", "media_state").put("camera", false))
         }
     }
 
@@ -379,8 +441,10 @@ class WebRtcP2pManager(
         runCatching { peerConnection?.close() }
         peerConnection = null
 
+        synchronized(iceLock) { pendingIceCandidates.clear() }
         _micEnabled.value = false
         _cameraEnabled.value = false
+        _remoteCameraEnabled.value = false
         _connectionState.value = P2pConnectionState.IDLE
     }
 
@@ -391,10 +455,21 @@ class WebRtcP2pManager(
         runCatching { eglBase.release() }
     }
 
-    private class SimpleSdpObserver(private val onSet: () -> Unit) : SdpObserver {
+    private class SimpleSdpObserver(
+        private val label: String,
+        private val onSet: () -> Unit
+    ) : SdpObserver {
         override fun onCreateSuccess(p0: SessionDescription?) = Unit
         override fun onSetSuccess() = onSet()
-        override fun onCreateFailure(p0: String?) = Unit
-        override fun onSetFailure(p0: String?) = Unit
+        override fun onCreateFailure(e: String?) {
+            Log.w(TAG, "$label createFailure: $e")
+        }
+        override fun onSetFailure(e: String?) {
+            Log.w(TAG, "$label setFailure: $e")
+        }
+    }
+
+    companion object {
+        private const val TAG = "WebRtcP2pManager"
     }
 }

@@ -1,5 +1,13 @@
 # Changelog — PlayWithMy
 
+## v1.2 (2026-12-14)
+- **Nowa gra — Rysowanie (Tablica):** pisak, zakreślacz, gumka, 8 kolorów, suwak grubości, siatka, cofnij/ponów/wyczyść; działa offline oraz wspólnie na żywo po P2P.
+- **Nowa gra — Słowa ze Słów (Words of Wonders):** koło liter wykorzystujące słowniki PL i EN z `WordBank`, podpowiedzi, tasowanie, słowa bonusowe oraz tryb wspólny P2P (Co-op).
+- **Czat P2P w stylu WhatsApp + awatary + statystyki gier:** bezpośrednie przesyłanie wiadomości, zdjęć, wideo i plików przez WebRTC DataChannel (serwer trzyma tylko flagi i awatary), lokalna baza SQLite z historią czatów i bilansem gier per znajomy.
+- **Hybrydowy serwis w tle i powiadomienia systemowe:** powiadomienia o zaproszeniach do gry i wiadomościach P2P z przekierowaniem wprost do gry/czatu; domyślny `WorkManager` (co 15 min) + opcjonalny tryb aktywny w tle (co 1 min).
+- **Poprawki UX i P2P:** naprawione zamarzanie wideo PiP po włączeniu kamery przez drugą osobę, adaptacyjny tryb szeroki (Fold/tablet) w Czwórkach i Wykreślankach, kafelki 2×2 we wspólnym salonie P2P oraz podgląd na żywo zaznaczeń partnera w Sudoku i Wykreślankach.
+- **Testy i pokrycie:** rozszerzone testy serwera (`pytest`: 11/11, 89,8% pokrycia), nowe testy jednostkowe Androida (Robolectric + MockWebServer) i raportowanie JaCoCo.
+
 ## v1.1 (2026-12-13)
 - **Tryb rodzinny Online (P2P):** opcjonalna rejestracja z zatwierdzaniem kont przez Admina (`/admin`), dodawanie znajomych wyłącznie po dokładnym 6-znakowym ID (bez wyszukiwarki) oraz zaproszenia do gry ważne 2 minuty.
 - **Rozmowa wideo i audio P2P (WebRTC):** małe, przesuwalne okienko PiP z kamerką i mikrofonem bezpośrednio między urządzeniami (bez przesyłania wideo/audio przez serwer).
