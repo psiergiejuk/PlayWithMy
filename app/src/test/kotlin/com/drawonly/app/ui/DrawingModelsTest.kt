@@ -284,4 +284,43 @@ class DrawingModelsTest {
         assertEquals(0.2f, snapped90.end.x, 0.0001f)
         assertEquals(0.2f, snapped90.end.y, 0.0001f)
     }
+
+    @Test
+    fun textStrokeJsonRoundTripAndZoomTransformWorkAccurately() {
+        val textStroke = DrawStroke(
+            id = "txt-1",
+            tool = DrawTool.TEXT,
+            colorArgb = 0xFFDC2626,
+            widthRatio = 0.02f,
+            points = listOf(DrawPoint(0.25f, 0.4f)),
+            text = "A = 45°\nB = 90°"
+        )
+        val parsed = DrawStroke.fromJson(textStroke.toJson())
+        assertNotNull(parsed)
+        assertEquals(DrawTool.TEXT, parsed!!.tool)
+        assertEquals("A = 45°\nB = 90°", parsed.text)
+        assertEquals(0.25f, parsed.points[0].x, 0.0001f)
+        assertEquals(0.4f, parsed.points[0].y, 0.0001f)
+
+        // At 1x zoom with 0 pan, screen center maps to (0.5, 0.5)
+        val center1x = screenToNormalizedCanvas(500f, 500f, 1000f, 1000f, zoom = 1f, panX = 0f, panY = 0f)
+        assertEquals(0.5f, center1x.x, 0.0001f)
+        assertEquals(0.5f, center1x.y, 0.0001f)
+
+        // At 2x zoom centered at (500, 500) with 0 pan, screen (750, 500) is +250px from center -> +125px in content -> x=0.625
+        val zoomed = screenToNormalizedCanvas(750f, 500f, 1000f, 1000f, zoom = 2f, panX = 0f, panY = 0f)
+        assertEquals(0.625f, zoomed.x, 0.0001f)
+        assertEquals(0.5f, zoomed.y, 0.0001f)
+
+        // Pan clamping keeps canvas inside bounds: at 2x zoom on 1000x800, max pan is (500, 400)
+        val (clampedX, clampedY) = clampCanvasPan(900f, -700f, 1000f, 800f, zoom = 2f)
+        assertEquals(500f, clampedX, 0.0001f)
+        assertEquals(-400f, clampedY, 0.0001f)
+
+        // PNG export renders text stroke without error
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val png = DrawingExporter.exportCurrentPageToPng(context, listOf(textStroke), showGrid = false)
+        assertTrue(png.file.exists())
+        assertTrue(png.file.length() > 100L)
+    }
 }

@@ -22,7 +22,7 @@ class DrawingScreenUiTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun selectingLineToolRevealsAngleAndVertexSnapControls() {
+    fun iconOnlyToolsZoomControlsAndLineSnapOptionsWork() {
         composeRule.setContent {
             PlayWithMyTheme(HubTheme.LIGHT) {
                 DrawingScreen(
@@ -39,27 +39,32 @@ class DrawingScreenUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Pisak").assertIsDisplayed()
-        composeRule.onNodeWithText("Linia").assertIsDisplayed()
-        composeRule.onNodeWithText("Zakreślacz").assertIsDisplayed()
-        composeRule.onNodeWithText("Gumka").assertIsDisplayed()
+        // Icon-only tool buttons (accessible via tooltip/contentDescription)
+        composeRule.onNodeWithContentDescription("Pisak").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Linia").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Tekst").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Zakreślacz").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Gumka").assertIsDisplayed()
 
-        // Angle & vertex snap chips are hidden until Line tool is selected
+        // Zoom controls start at 100%
+        composeRule.onNodeWithText("100%").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Powiększ").performClick()
+        composeRule.onNodeWithText("150%").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Resetuj powiększenie").performClick()
+        composeRule.onNodeWithText("100%").assertIsDisplayed()
+
+        // Angle & vertex snap options appear when Line tool is selected
         composeRule.onNodeWithText("90°").assertDoesNotExist()
-        composeRule.onNodeWithText("Do punktów").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Linia").performClick()
 
-        composeRule.onNodeWithText("Linia").performClick()
-
-        composeRule.onNodeWithText("Do punktów").assertIsDisplayed()
-        composeRule.onNodeWithText("Dowolny kąt").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Przyciągaj do punktów").assertIsDisplayed()
+        composeRule.onNodeWithText("∞").assertIsDisplayed()
         composeRule.onNodeWithText("90°").assertIsDisplayed()
         composeRule.onNodeWithText("45°").assertIsDisplayed()
         composeRule.onNodeWithText("30°").assertIsDisplayed()
 
-        // Toggling angle snap and vertex snap works cleanly
         composeRule.onNodeWithText("45°").performClick()
-        composeRule.onNodeWithText("30°").performClick()
-        composeRule.onNodeWithText("Do punktów").performClick()
+        composeRule.onNodeWithContentDescription("Przyciągaj do punktów").performClick()
     }
 
     @Test

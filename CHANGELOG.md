@@ -1,5 +1,10 @@
 # Changelog — PlayWithMy
 
+## v1.4 (2026-12-15)
+- **Rysowanie — Zoom In / Zoom Out i nawigacja:** pigułka powiększenia (`-` / `100%` / `+` do `500%`, kliknięcie procentu resetuje) oraz szczypanie i przesuwanie dwoma palcami z precyzyjnym przeliczaniem współrzędnych dla pisaka, linii, węzłów i tekstu.
+- **Rysowanie — narzędzie Tekst:** wpisywanie tekstu (w tym wieloliniowego) w dowolnym miejscu na tablicy w wybranym kolorze i rozmiarze; pełne wsparcie dla Cofnij/Ponów, wielu stron, P2P oraz eksportu PNG i PDF.
+- **Kompaktowy pasek ikon z podpowiedziami (tooltip):** ikony narzędzi, opcji zoomu i górnego paska wyświetlają nazwę po dłuższym przytrzymaniu (`TooltipBox`).
+
 ## v1.3.1 (2026-12-15)
 - **CI/CD GitHub Actions:** automatyczne testy Androida (128 testów w tym Robolectric + Compose UI), testy serwera (`pytest`), stabilizacja testów czasowych AI na CI, mirror Maven Central (Google) eliminujący błędy HTTP 429 oraz automatyczne publikowanie GitHub Releases z changelogiem i plikiem APK przy tagach `v*`.
 

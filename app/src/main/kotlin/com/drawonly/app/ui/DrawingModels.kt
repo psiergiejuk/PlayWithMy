@@ -13,6 +13,7 @@ import kotlin.math.sin
 enum class DrawTool {
     PEN,
     LINE,
+    TEXT,
     HIGHLIGHTER,
     ERASER
 }
@@ -187,12 +188,56 @@ fun snapLineEndPoint(
     )
 }
 
+/**
+ * Converts a screen-space touch point ([screenX], [screenY]) inside a canvas of size
+ * ([canvasWidth] x [canvasHeight]) under a centered [zoom] (>= 1f) and [panX]/[panY] translation
+ * back into normalized canvas coordinates (0f..1f).
+ */
+fun screenToNormalizedCanvas(
+    screenX: Float,
+    screenY: Float,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    zoom: Float,
+    panX: Float,
+    panY: Float
+): DrawPoint {
+    val w = canvasWidth.coerceAtLeast(1f)
+    val h = canvasHeight.coerceAtLeast(1f)
+    val z = zoom.coerceAtLeast(1f)
+    val cx = w * 0.5f
+    val cy = h * 0.5f
+    val contentX = ((screenX - cx - panX) / z) + cx
+    val contentY = ((screenY - cy - panY) / z) + cy
+    return DrawPoint(
+        x = (contentX / w).coerceIn(0f, 1f),
+        y = (contentY / h).coerceIn(0f, 1f)
+    )
+}
+
+/**
+ * Clamps pan translation so the zoomed canvas stays within view bounds.
+ */
+fun clampCanvasPan(
+    panX: Float,
+    panY: Float,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    zoom: Float
+): Pair<Float, Float> {
+    val z = zoom.coerceAtLeast(1f)
+    val maxPanX = (canvasWidth.coerceAtLeast(0f) * (z - 1f)) * 0.5f
+    val maxPanY = (canvasHeight.coerceAtLeast(0f) * (z - 1f)) * 0.5f
+    return panX.coerceIn(-maxPanX, maxPanX) to panY.coerceIn(-maxPanY, maxPanY)
+}
+
 data class DrawStroke(
     val id: String = UUID.randomUUID().toString(),
     val tool: DrawTool = DrawTool.PEN,
     val colorArgb: Long = 0xFF0F172A,
     val widthRatio: Float = 0.012f, // relative to min(canvasW, canvasH)
-    val points: List<DrawPoint> = emptyList()
+    val points: List<DrawPoint> = emptyList(),
+    val text: String = ""
 ) {
     fun toJson(): JSONObject {
         val pts = JSONArray()
@@ -205,6 +250,9 @@ data class DrawStroke(
             .put("color", colorArgb)
             .put("width", widthRatio.toDouble())
             .put("points", pts)
+            .apply {
+                if (text.isNotEmpty()) put("text", text)
+            }
     }
 
     companion object {
@@ -229,7 +277,15 @@ data class DrawStroke(
                 }
             }
             if (points.isEmpty()) return null
-            return DrawStroke(id = id, tool = tool, colorArgb = color, widthRatio = width, points = points)
+            val text = obj.optString("text", "")
+            return DrawStroke(
+                id = id,
+                tool = tool,
+                colorArgb = color,
+                widthRatio = width,
+                points = points,
+                text = text
+            )
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.drawonly.app.ui
 
+import android.graphics.Paint as AndroidPaint
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -46,21 +47,34 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -81,15 +95,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private val DrawingColorPalette = listOf(
     0xFF0F172A, // Ink black
@@ -103,6 +125,8 @@ private val DrawingColorPalette = listOf(
 )
 
 private val CanvasPaperColor = Color(0xFFFFFEFA)
+private const val MIN_ZOOM = 1f
+private const val MAX_ZOOM = 5f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -135,13 +159,44 @@ fun DrawingScreen(
     var selectedColorArgb by rememberSaveable { mutableStateOf(DrawingColorPalette.first()) }
     var brushSizeRatio by rememberSaveable { mutableFloatStateOf(0.012f) }
     var showGrid by rememberSaveable { mutableStateOf(true) }
+    var zoom by rememberSaveable { mutableFloatStateOf(1f) }
+    var panX by rememberSaveable { mutableFloatStateOf(0f) }
+    var panY by rememberSaveable { mutableFloatStateOf(0f) }
+
     var localLiveStroke by remember { mutableStateOf<DrawStroke?>(null) }
     var activeLineAngleDeg by remember { mutableStateOf<Int?>(null) }
     var showExportMenu by remember { mutableStateOf(false) }
-    var canvasAspectRatio by remember { mutableFloatStateOf(0.75f) }
+    var canvasSizePx by remember { mutableStateOf(IntSize(1, 1)) }
+    var pendingTextPoint by remember { mutableStateOf<DrawPoint?>(null) }
+    var textDraft by remember { mutableStateOf("") }
+
+    fun applyZoom(newZoom: Float, newPanX: Float = panX, newPanY: Float = panY) {
+        val clampedZoom = newZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        zoom = clampedZoom
+        if (clampedZoom <= 1.01f) {
+            zoom = 1f
+            panX = 0f
+            panY = 0f
+        } else {
+            val (cx, cy) = clampCanvasPan(
+                panX = newPanX,
+                panY = newPanY,
+                canvasWidth = canvasSizePx.width.toFloat(),
+                canvasHeight = canvasSizePx.height.toFloat(),
+                zoom = clampedZoom
+            )
+            panX = cx
+            panY = cy
+        }
+    }
 
     fun runExport(asPdf: Boolean) {
         showExportMenu = false
+        val ratio = if (canvasSizePx.width > 0 && canvasSizePx.height > 0) {
+            canvasSizePx.width.toFloat() / canvasSizePx.height.toFloat()
+        } else {
+            0.75f
+        }
         scope.launch {
             val res = runCatching {
                 withContext(Dispatchers.IO) {
@@ -150,31 +205,25 @@ fun DrawingScreen(
                             context = context,
                             pages = allPagesStrokes,
                             showGrid = showGrid,
-                            aspectRatio = canvasAspectRatio
+                            aspectRatio = ratio
                         )
                     } else {
                         DrawingExporter.exportCurrentPageToPng(
                             context = context,
                             strokes = strokes,
                             showGrid = showGrid,
-                            aspectRatio = canvasAspectRatio
+                            aspectRatio = ratio
                         )
                     }
                 }
             }
             res.onSuccess { exported ->
                 val msg = if (isPl) {
-                    if (exported.savedToPublicStorage) {
-                        "Zapisano: ${exported.fileName}"
-                    } else {
-                        "Wyeksportowano: ${exported.fileName}"
-                    }
+                    if (exported.savedToPublicStorage) "Zapisano: ${exported.fileName}"
+                    else "Wyeksportowano: ${exported.fileName}"
                 } else {
-                    if (exported.savedToPublicStorage) {
-                        "Saved: ${exported.fileName}"
-                    } else {
-                        "Exported: ${exported.fileName}"
-                    }
+                    if (exported.savedToPublicStorage) "Saved: ${exported.fileName}"
+                    else "Exported: ${exported.fileName}"
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 DrawingExporter.shareExportedFile(
@@ -193,15 +242,72 @@ fun DrawingScreen(
         }
     }
 
+    // Text placement dialog
+    val textPt = pendingTextPoint
+    if (textPt != null) {
+        AlertDialog(
+            onDismissRequest = {
+                pendingTextPoint = null
+                textDraft = ""
+            },
+            title = { Text(if (isPl) "Dodaj tekst" else "Add text") },
+            text = {
+                OutlinedTextField(
+                    value = textDraft,
+                    onValueChange = { textDraft = it },
+                    placeholder = { Text(if (isPl) "Wpisz tekst..." else "Enter text...") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = textDraft.isNotBlank(),
+                    onClick = {
+                        val cleaned = textDraft.trim()
+                        if (cleaned.isNotEmpty()) {
+                            onCommitStroke(
+                                DrawStroke(
+                                    id = UUID.randomUUID().toString(),
+                                    tool = DrawTool.TEXT,
+                                    colorArgb = selectedColorArgb,
+                                    widthRatio = brushSizeRatio,
+                                    points = listOf(textPt),
+                                    text = cleaned
+                                )
+                            )
+                        }
+                        pendingTextPoint = null
+                        textDraft = ""
+                    }
+                ) {
+                    Text(if (isPl) "Dodaj" else "Add")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        pendingTextPoint = null
+                        textDraft = ""
+                    }
+                ) {
+                    Text(if (isPl) "Anuluj" else "Cancel")
+                }
+            }
+        )
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
                 windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                    }
+                    TooltipIconButton(
+                        tooltip = if (isPl) "Wróć" else "Back",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        onClick = onBack
+                    )
                 },
                 title = {
                     Column {
@@ -216,11 +322,7 @@ fun DrawingScreen(
                         } else {
                             "Pg ${currentPageIndex + 1}/$pageCount"
                         }
-                        val sub = if (isOnlineCoop) {
-                            "$pageLabel • P2P"
-                        } else {
-                            pageLabel
-                        }
+                        val sub = if (isOnlineCoop) "$pageLabel • P2P" else pageLabel
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.bodySmall,
@@ -230,29 +332,41 @@ fun DrawingScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showGrid = !showGrid }, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.GridOn,
-                            contentDescription = if (isPl) "Siatka" else "Grid",
-                            tint = if (showGrid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = if (isPl) "Cofnij" else "Undo")
-                    }
-                    IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = if (isPl) "Ponów" else "Redo")
-                    }
-                    IconButton(onClick = onClear, enabled = strokes.isNotEmpty(), modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = if (isPl) "Wyczyść" else "Clear")
-                    }
-                    IconButton(onClick = onNewPage, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = if (isPl) "Nowa strona" else "New page")
-                    }
+                    TooltipIconButton(
+                        tooltip = if (isPl) "Siatka" else "Grid",
+                        icon = Icons.Default.GridOn,
+                        tint = if (showGrid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = { showGrid = !showGrid }
+                    )
+                    TooltipIconButton(
+                        tooltip = if (isPl) "Cofnij" else "Undo",
+                        icon = Icons.AutoMirrored.Filled.Undo,
+                        enabled = canUndo,
+                        onClick = onUndo
+                    )
+                    TooltipIconButton(
+                        tooltip = if (isPl) "Ponów" else "Redo",
+                        icon = Icons.AutoMirrored.Filled.Redo,
+                        enabled = canRedo,
+                        onClick = onRedo
+                    )
+                    TooltipIconButton(
+                        tooltip = if (isPl) "Wyczyść" else "Clear",
+                        icon = Icons.Default.DeleteSweep,
+                        enabled = strokes.isNotEmpty(),
+                        onClick = onClear
+                    )
+                    TooltipIconButton(
+                        tooltip = if (isPl) "Nowa strona" else "New page",
+                        icon = Icons.AutoMirrored.Filled.NoteAdd,
+                        onClick = onNewPage
+                    )
                     Box {
-                        IconButton(onClick = { showExportMenu = true }, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Default.Share, contentDescription = if (isPl) "Eksportuj" else "Export")
-                        }
+                        TooltipIconButton(
+                            tooltip = if (isPl) "Eksportuj" else "Export",
+                            icon = Icons.Default.Share,
+                            onClick = { showExportMenu = true }
+                        )
                         DropdownMenu(
                             expanded = showExportMenu,
                             onDismissRequest = { showExportMenu = false }
@@ -298,7 +412,7 @@ fun DrawingScreen(
                 Surface(
                     modifier = canvasModifier.onSizeChanged { sz ->
                         if (sz.width > 0 && sz.height > 0) {
-                            canvasAspectRatio = sz.width.toFloat() / sz.height.toFloat()
+                            canvasSizePx = sz
                         }
                     },
                     shape = RoundedCornerShape(16.dp),
@@ -317,6 +431,12 @@ fun DrawingScreen(
                             selectedColorArgb = selectedColorArgb,
                             brushSizeRatio = brushSizeRatio,
                             showGrid = showGrid,
+                            zoom = zoom,
+                            panX = panX,
+                            panY = panY,
+                            onTransformChanged = { newZoom, newPanX, newPanY ->
+                                applyZoom(newZoom, newPanX, newPanY)
+                            },
                             onLocalLiveChanged = { live, angleDeg ->
                                 localLiveStroke = live
                                 activeLineAngleDeg = angleDeg
@@ -327,6 +447,10 @@ fun DrawingScreen(
                                 activeLineAngleDeg = null
                                 onLiveStrokeChanged?.invoke(null)
                                 onCommitStroke(finished)
+                            },
+                            onRequestTextAt = { pt ->
+                                textDraft = ""
+                                pendingTextPoint = pt
                             }
                         )
 
@@ -352,12 +476,59 @@ fun DrawingScreen(
                             }
                         }
 
+                        // Compact floating Zoom In / Reset / Zoom Out pill on canvas
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 8.dp, bottom = 8.dp),
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shadowElevation = 3.dp
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                TooltipIconButton(
+                                    tooltip = if (isPl) "Pomniejsz" else "Zoom out",
+                                    icon = Icons.Default.ZoomOut,
+                                    enabled = zoom > MIN_ZOOM + 0.01f,
+                                    onClick = { applyZoom(zoom - 0.5f) }
+                                )
+                                TooltipBox(
+                                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                                    tooltip = { PlainTooltip { Text(if (isPl) "Resetuj powiększenie" else "Reset zoom") } },
+                                    state = rememberTooltipState()
+                                ) {
+                                    Text(
+                                        text = "${(zoom * 100f).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .semantics {
+                                                contentDescription = if (isPl) "Resetuj powiększenie" else "Reset zoom"
+                                            }
+                                            .clickable(enabled = zoom > 1.01f) { applyZoom(1f, 0f, 0f) }
+                                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    )
+                                }
+                                TooltipIconButton(
+                                    tooltip = if (isPl) "Powiększ" else "Zoom in",
+                                    icon = Icons.Default.ZoomIn,
+                                    enabled = zoom < MAX_ZOOM - 0.01f,
+                                    onClick = { applyZoom(zoom + 0.5f) }
+                                )
+                            }
+                        }
+
                         // Multi-page switcher pill when notebook has >1 page
                         if (pageCount > 1) {
                             Surface(
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 8.dp),
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 8.dp, bottom = 8.dp),
                                 shape = RoundedCornerShape(24.dp),
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -402,8 +573,7 @@ fun DrawingScreen(
             }
 
             if (isWide) {
-                // 2-pane adaptive layout for unfolded Fold / tablets / landscape
-                val panelWidth = minOf(220.dp, maxWidth * 0.34f).coerceAtLeast(172.dp)
+                val panelWidth = minOf(224.dp, maxWidth * 0.34f).coerceAtLeast(176.dp)
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -450,7 +620,6 @@ fun DrawingScreen(
                     }
                 }
             } else {
-                // Portrait phone layout: large canvas on top, compact tool dock at bottom
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -498,7 +667,66 @@ fun DrawingScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TooltipIconButton(
+    tooltip: String,
+    icon: ImageVector,
+    enabled: Boolean = true,
+    tint: Color = Color.Unspecified,
+    onClick: () -> Unit
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tooltip) } },
+        state = rememberTooltipState()
+    ) {
+        IconButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = Modifier.size(40.dp)
+        ) {
+            if (tint == Color.Unspecified) {
+                Icon(imageVector = icon, contentDescription = tooltip)
+            } else {
+                Icon(imageVector = icon, contentDescription = tooltip, tint = tint)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TooltipToolToggle(
+    tooltip: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(tooltip) } },
+        state = rememberTooltipState()
+    ) {
+        FilledTonalIconToggleButton(
+            checked = selected,
+            onCheckedChange = { onClick() },
+            modifier = Modifier.size(40.dp),
+            colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                checkedContainerColor = MaterialTheme.colorScheme.primary,
+                checkedContentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = tooltip,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun DrawingToolsPanel(
     isPl: Boolean,
@@ -514,80 +742,93 @@ private fun DrawingToolsPanel(
     onSelectColor: (Long) -> Unit,
     onChangeSize: (Float) -> Unit
 ) {
-    val toolChips: @Composable () -> Unit = {
-        FilterChip(
+    val toolButtons: @Composable () -> Unit = {
+        TooltipToolToggle(
+            tooltip = if (isPl) "Pisak" else "Pen",
+            icon = Icons.Default.Brush,
             selected = activeTool == DrawTool.PEN,
-            onClick = { onSelectTool(DrawTool.PEN) },
-            leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (isPl) "Pisak" else "Pen", maxLines = 1) }
+            onClick = { onSelectTool(DrawTool.PEN) }
         )
-        FilterChip(
+        TooltipToolToggle(
+            tooltip = if (isPl) "Linia" else "Line",
+            icon = Icons.Default.Timeline,
             selected = activeTool == DrawTool.LINE,
-            onClick = { onSelectTool(DrawTool.LINE) },
-            leadingIcon = { Icon(Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (isPl) "Linia" else "Line", maxLines = 1) }
+            onClick = { onSelectTool(DrawTool.LINE) }
         )
-        FilterChip(
+        TooltipToolToggle(
+            tooltip = if (isPl) "Tekst" else "Text",
+            icon = Icons.Default.TextFields,
+            selected = activeTool == DrawTool.TEXT,
+            onClick = { onSelectTool(DrawTool.TEXT) }
+        )
+        TooltipToolToggle(
+            tooltip = if (isPl) "Zakreślacz" else "Marker",
+            icon = Icons.Default.AutoFixHigh,
             selected = activeTool == DrawTool.HIGHLIGHTER,
-            onClick = { onSelectTool(DrawTool.HIGHLIGHTER) },
-            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (isPl) "Zakreślacz" else "Marker", maxLines = 1) }
+            onClick = { onSelectTool(DrawTool.HIGHLIGHTER) }
         )
-        FilterChip(
+        TooltipToolToggle(
+            tooltip = if (isPl) "Gumka" else "Eraser",
+            icon = Icons.Default.CleaningServices,
             selected = activeTool == DrawTool.ERASER,
-            onClick = { onSelectTool(DrawTool.ERASER) },
-            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text(if (isPl) "Gumka" else "Eraser", maxLines = 1) }
+            onClick = { onSelectTool(DrawTool.ERASER) }
         )
     }
 
-    // 1) Tool selector: Pen / Line / Highlighter / Eraser
+    // 1) Icon-only tool selector (long-press any icon for tooltip)
     if (compact) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            toolChips()
+            toolButtons()
         }
     } else {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            toolChips()
+            toolButtons()
         }
     }
 
-    // 1b) Straight line angle snap options (Free / 90° / 45° / 30°) + vector vertex snap toggle
+    // 1b) Straight line options: icon-only vertex snap + compact angle snap chips
     if (activeTool == DrawTool.LINE) {
-        val snapChips: @Composable () -> Unit = {
-            FilterChip(
+        val snapControls: @Composable () -> Unit = {
+            TooltipToolToggle(
+                tooltip = if (isPl) "Przyciągaj do punktów" else "Snap to points",
+                icon = Icons.Default.CenterFocusStrong,
                 selected = snapToPoints,
-                onClick = onToggleSnapToPoints,
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.CenterFocusStrong,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = { Text(if (isPl) "Do punktów" else "Snap points", maxLines = 1) }
+                onClick = onToggleSnapToPoints
             )
             LineAngleSnap.entries.forEach { snap ->
                 val label = when (snap) {
-                    LineAngleSnap.FREE -> if (isPl) "Dowolny kąt" else "Free angle"
+                    LineAngleSnap.FREE -> "∞"
                     LineAngleSnap.DEG_90 -> "90°"
                     LineAngleSnap.DEG_45 -> "45°"
                     LineAngleSnap.DEG_30 -> "30°"
                 }
-                FilterChip(
-                    selected = lineAngleSnap == snap,
-                    onClick = { onSelectAngleSnap(snap) },
-                    label = { Text(label, maxLines = 1) }
-                )
+                val tip = when (snap) {
+                    LineAngleSnap.FREE -> if (isPl) "Dowolny kąt" else "Free angle"
+                    LineAngleSnap.DEG_90 -> if (isPl) "Skok co 90°" else "Snap 90°"
+                    LineAngleSnap.DEG_45 -> if (isPl) "Skok co 45°" else "Snap 45°"
+                    LineAngleSnap.DEG_30 -> if (isPl) "Skok co 30°" else "Snap 30°"
+                }
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                    tooltip = { PlainTooltip { Text(tip) } },
+                    state = rememberTooltipState()
+                ) {
+                    FilterChip(
+                        selected = lineAngleSnap == snap,
+                        onClick = { onSelectAngleSnap(snap) },
+                        label = { Text(label, maxLines = 1) }
+                    )
+                }
             }
         }
         if (compact) {
@@ -598,7 +839,7 @@ private fun DrawingToolsPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                snapChips()
+                snapControls()
             }
         } else {
             FlowRow(
@@ -606,7 +847,7 @@ private fun DrawingToolsPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                snapChips()
+                snapControls()
             }
         }
     }
@@ -660,7 +901,7 @@ private fun DrawingToolsPanel(
         }
     }
 
-    // 3) Brush size slider + live dot preview
+    // 3) Brush / text size slider + live dot preview
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -679,7 +920,7 @@ private fun DrawingToolsPanel(
                         when (activeTool) {
                             DrawTool.ERASER -> Color(0xFF94A3B8)
                             DrawTool.HIGHLIGHTER -> Color(selectedColorArgb).copy(alpha = 0.45f)
-                            DrawTool.PEN, DrawTool.LINE -> Color(selectedColorArgb)
+                            DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> Color(selectedColorArgb)
                         }
                     )
             )
@@ -704,11 +945,22 @@ private fun DrawingCanvas(
     selectedColorArgb: Long,
     brushSizeRatio: Float,
     showGrid: Boolean,
+    zoom: Float,
+    panX: Float,
+    panY: Float,
+    onTransformChanged: (Float, Float, Float) -> Unit,
     onLocalLiveChanged: (DrawStroke?, Int?) -> Unit,
-    onStrokeFinished: (DrawStroke) -> Unit
+    onStrokeFinished: (DrawStroke) -> Unit,
+    onRequestTextAt: (DrawPoint) -> Unit
 ) {
     val snapVertices = remember(strokes) { collectLineSnapVertices(strokes) }
     val latestSnapVertices by rememberUpdatedState(snapVertices)
+    val latestZoom by rememberUpdatedState(zoom)
+    val latestPanX by rememberUpdatedState(panX)
+    val latestPanY by rememberUpdatedState(panY)
+    val latestOnTransform by rememberUpdatedState(onTransformChanged)
+    val latestOnRequestText by rememberUpdatedState(onRequestTextAt)
+
     var snappedStartVertex by remember { mutableStateOf<DrawPoint?>(null) }
     var snappedEndVertex by remember { mutableStateOf<DrawPoint?>(null) }
 
@@ -725,15 +977,57 @@ private fun DrawingCanvas(
                     val effectiveWidth = when (activeTool) {
                         DrawTool.ERASER -> (brushSizeRatio * 1.9f).coerceAtMost(0.08f)
                         DrawTool.HIGHLIGHTER -> (brushSizeRatio * 2.2f).coerceAtMost(0.09f)
-                        DrawTool.PEN, DrawTool.LINE -> brushSizeRatio
+                        DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> brushSizeRatio
                     }
-                    val rawStartPt = DrawPoint(
-                        x = (down.position.x / w).coerceIn(0f, 1f),
-                        y = (down.position.y / h).coerceIn(0f, 1f)
+
+                    fun toNorm(pos: Offset): DrawPoint = screenToNormalizedCanvas(
+                        screenX = pos.x,
+                        screenY = pos.y,
+                        canvasWidth = w,
+                        canvasHeight = h,
+                        zoom = latestZoom,
+                        panX = latestPanX,
+                        panY = latestPanY
                     )
 
+                    val rawStartPt = toNorm(down.position)
+                    var isMultiTouchZoom = false
+                    var prevMultiCentroid: Offset? = null
+                    var prevMultiDist: Float? = null
+
+                    if (activeTool == DrawTool.TEXT) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                isMultiTouchZoom = true
+                                pressed.forEach { it.consume() }
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val centroid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                                val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+                                val lastC = prevMultiCentroid
+                                val lastD = prevMultiDist
+                                if (lastC != null && lastD != null && lastD > 10f) {
+                                    val zoomDelta = (dist / lastD).coerceIn(0.8f, 1.25f)
+                                    val newZ = (latestZoom * zoomDelta).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                    val newPx = latestPanX + (centroid.x - lastC.x)
+                                    val newPy = latestPanY + (centroid.y - lastC.y)
+                                    latestOnTransform(newZ, newPx, newPy)
+                                }
+                                prevMultiCentroid = centroid
+                                prevMultiDist = dist
+                            }
+                        }
+                        if (!isMultiTouchZoom) {
+                            latestOnRequestText(rawStartPt)
+                        }
+                        return@awaitEachGesture
+                    }
+
                     if (activeTool == DrawTool.LINE) {
-                        val snapRadiusPx = (minOf(w, h) * 0.045f).coerceIn(28f, 64f)
+                        val snapRadiusPx = ((minOf(w, h) * 0.045f).coerceIn(28f, 64f)) / latestZoom.coerceAtLeast(1f)
                         val candidates = if (snapToPoints) latestSnapVertices else emptyList()
                         val snappedStart = if (snapToPoints) {
                             findNearestSnapVertex(rawStartPt, candidates, w, h, snapRadiusPx)
@@ -756,13 +1050,39 @@ private fun DrawingCanvas(
                         var lastSentMs = System.currentTimeMillis()
                         while (true) {
                             val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                if (!isMultiTouchZoom) {
+                                    isMultiTouchZoom = true
+                                    snappedStartVertex = null
+                                    snappedEndVertex = null
+                                    onLocalLiveChanged(null, null)
+                                }
+                                pressed.forEach { it.consume() }
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val centroid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                                val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+                                val lastC = prevMultiCentroid
+                                val lastD = prevMultiDist
+                                if (lastC != null && lastD != null && lastD > 10f) {
+                                    val zoomDelta = (dist / lastD).coerceIn(0.8f, 1.25f)
+                                    val newZ = (latestZoom * zoomDelta).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                    val newPx = latestPanX + (centroid.x - lastC.x)
+                                    val newPy = latestPanY + (centroid.y - lastC.y)
+                                    latestOnTransform(newZ, newPx, newPy)
+                                }
+                                prevMultiCentroid = centroid
+                                prevMultiDist = dist
+                                continue
+                            }
+                            if (isMultiTouchZoom) continue
+
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) break
                             change.consume()
-                            val rawEnd = DrawPoint(
-                                x = (change.position.x / w).coerceIn(0f, 1f),
-                                y = (change.position.y / h).coerceIn(0f, 1f)
-                            )
+                            val rawEnd = toNorm(change.position)
                             val snapped = snapLineEndPoint(
                                 start = startPt,
                                 rawEnd = rawEnd,
@@ -783,7 +1103,9 @@ private fun DrawingCanvas(
 
                         snappedStartVertex = null
                         snappedEndVertex = null
-                        onStrokeFinished(current)
+                        if (!isMultiTouchZoom) {
+                            onStrokeFinished(current)
+                        }
                     } else {
                         val pts = mutableListOf(rawStartPt)
                         var current = DrawStroke(
@@ -798,16 +1120,42 @@ private fun DrawingCanvas(
                         var lastSentMs = System.currentTimeMillis()
                         while (true) {
                             val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) break
+                            if (pressed.size >= 2) {
+                                if (!isMultiTouchZoom) {
+                                    isMultiTouchZoom = true
+                                    onLocalLiveChanged(null, null)
+                                }
+                                pressed.forEach { it.consume() }
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val centroid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                                val dist = hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat()
+                                val lastC = prevMultiCentroid
+                                val lastD = prevMultiDist
+                                if (lastC != null && lastD != null && lastD > 10f) {
+                                    val zoomDelta = (dist / lastD).coerceIn(0.8f, 1.25f)
+                                    val newZ = (latestZoom * zoomDelta).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                                    val newPx = latestPanX + (centroid.x - lastC.x)
+                                    val newPy = latestPanY + (centroid.y - lastC.y)
+                                    latestOnTransform(newZ, newPx, newPy)
+                                }
+                                prevMultiCentroid = centroid
+                                prevMultiDist = dist
+                                continue
+                            }
+                            if (isMultiTouchZoom) continue
+
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) break
                             change.consume()
-                            val nx = (change.position.x / w).coerceIn(0f, 1f)
-                            val ny = (change.position.y / h).coerceIn(0f, 1f)
+                            val pt = toNorm(change.position)
                             val last = pts.last()
-                            val dx = nx - last.x
-                            val dy = ny - last.y
-                            if (dx * dx + dy * dy >= 0.000015f) {
-                                pts.add(DrawPoint(nx, ny))
+                            val dx = pt.x - last.x
+                            val dy = pt.y - last.y
+                            if (dx * dx + dy * dy >= 0.000010f) {
+                                pts.add(pt)
                                 current = current.copy(points = pts.toList())
                                 val now = System.currentTimeMillis()
                                 if (now - lastSentMs >= 35L) {
@@ -817,78 +1165,86 @@ private fun DrawingCanvas(
                             }
                         }
 
-                        onStrokeFinished(current)
+                        if (!isMultiTouchZoom) {
+                            onStrokeFinished(current)
+                        }
                     }
                 }
             }
     ) {
-        // Optional subtle notebook grid (great for math / explaining diagrams)
-        if (showGrid) {
-            val step = (minOf(size.width, size.height) / 14f).coerceAtLeast(24f)
-            val gridColor = Color(0xFFE2E8F0)
-            var x = step
-            while (x < size.width) {
-                drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                x += step
+        withTransform({
+            translate(left = panX, top = panY)
+            scale(scaleX = zoom, scaleY = zoom, pivot = Offset(size.width * 0.5f, size.height * 0.5f))
+        }) {
+            // Optional subtle notebook grid
+            if (showGrid) {
+                val step = (minOf(size.width, size.height) / 14f).coerceAtLeast(24f)
+                val gridColor = Color(0xFFE2E8F0)
+                val gridStroke = (1f / zoom).coerceAtLeast(0.4f)
+                var x = step
+                while (x < size.width) {
+                    drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = gridStroke)
+                    x += step
+                }
+                var y = step
+                while (y < size.height) {
+                    drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = gridStroke)
+                    y += step
+                }
             }
-            var y = step
-            while (y < size.height) {
-                drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                y += step
+
+            for (stroke in strokes) {
+                drawSingleStroke(stroke)
             }
-        }
 
-        for (stroke in strokes) {
-            drawSingleStroke(stroke)
-        }
+            // Vector-editor vertex handles on existing straight-line endpoints when Line + Snap is active
+            if (activeTool == DrawTool.LINE && snapToPoints && snapVertices.isNotEmpty()) {
+                val handleRadius = ((minOf(size.width, size.height) * 0.0085f).coerceIn(5f, 9f)) / zoom
+                for (v in snapVertices) {
+                    val center = Offset(v.x * size.width, v.y * size.height)
+                    drawCircle(color = Color.White, radius = handleRadius, center = center)
+                    drawCircle(
+                        color = Color(0xFF2563EB).copy(alpha = 0.75f),
+                        radius = handleRadius,
+                        center = center,
+                        style = Stroke(width = 2.2f / zoom)
+                    )
+                }
+            }
 
-        // Vector-editor vertex handles on existing straight-line endpoints when Line + Snap is active
-        if (activeTool == DrawTool.LINE && snapToPoints && snapVertices.isNotEmpty()) {
-            val handleRadius = (minOf(size.width, size.height) * 0.0085f).coerceIn(5f, 9f)
-            for (v in snapVertices) {
+            remoteLiveStroke?.let { drawSingleStroke(it) }
+            localLiveStroke?.let { live ->
+                drawSingleStroke(live)
+                if (live.tool == DrawTool.LINE && live.points.size >= 2) {
+                    val baseDim = minOf(size.width, size.height)
+                    val dotRadius = ((live.widthRatio * baseDim * 0.7f).coerceIn(4f, 12f)) / zoom
+                    val a = live.points.first()
+                    val b = live.points.last()
+                    drawCircle(
+                        color = Color(live.colorArgb).copy(alpha = 0.7f),
+                        radius = dotRadius,
+                        center = Offset(a.x * size.width, a.y * size.height)
+                    )
+                    drawCircle(
+                        color = Color(live.colorArgb).copy(alpha = 0.7f),
+                        radius = dotRadius,
+                        center = Offset(b.x * size.width, b.y * size.height)
+                    )
+                }
+            }
+
+            // Highlight magnetically snapped start/end vertices with a crisp emerald ring
+            val snapRingRadius = ((minOf(size.width, size.height) * 0.018f).coerceIn(11f, 18f)) / zoom
+            snappedStartVertex?.let { v ->
                 val center = Offset(v.x * size.width, v.y * size.height)
-                drawCircle(color = Color.White, radius = handleRadius, center = center)
-                drawCircle(
-                    color = Color(0xFF2563EB).copy(alpha = 0.75f),
-                    radius = handleRadius,
-                    center = center,
-                    style = Stroke(width = 2.2f)
-                )
+                drawCircle(color = Color(0xFF10B981).copy(alpha = 0.24f), radius = snapRingRadius, center = center)
+                drawCircle(color = Color(0xFF10B981), radius = snapRingRadius, center = center, style = Stroke(width = 3f / zoom))
             }
-        }
-
-        remoteLiveStroke?.let { drawSingleStroke(it) }
-        localLiveStroke?.let { live ->
-            drawSingleStroke(live)
-            if (live.tool == DrawTool.LINE && live.points.size >= 2) {
-                val baseDim = minOf(size.width, size.height)
-                val dotRadius = (live.widthRatio * baseDim * 0.7f).coerceIn(4f, 12f)
-                val a = live.points.first()
-                val b = live.points.last()
-                drawCircle(
-                    color = Color(live.colorArgb).copy(alpha = 0.7f),
-                    radius = dotRadius,
-                    center = Offset(a.x * size.width, a.y * size.height)
-                )
-                drawCircle(
-                    color = Color(live.colorArgb).copy(alpha = 0.7f),
-                    radius = dotRadius,
-                    center = Offset(b.x * size.width, b.y * size.height)
-                )
+            snappedEndVertex?.let { v ->
+                val center = Offset(v.x * size.width, v.y * size.height)
+                drawCircle(color = Color(0xFF10B981).copy(alpha = 0.24f), radius = snapRingRadius, center = center)
+                drawCircle(color = Color(0xFF10B981), radius = snapRingRadius, center = center, style = Stroke(width = 3f / zoom))
             }
-        }
-
-        // Highlight magnetically snapped start/end vertices with a crisp emerald ring
-        val snapRingRadius = (minOf(size.width, size.height) * 0.018f).coerceIn(11f, 18f)
-        snappedStartVertex?.let { v ->
-            val center = Offset(v.x * size.width, v.y * size.height)
-            drawCircle(color = Color(0xFF10B981).copy(alpha = 0.24f), radius = snapRingRadius, center = center)
-            drawCircle(color = Color(0xFF10B981), radius = snapRingRadius, center = center, style = Stroke(width = 3f))
-        }
-        snappedEndVertex?.let { v ->
-            val center = Offset(v.x * size.width, v.y * size.height)
-            drawCircle(color = Color(0xFF10B981).copy(alpha = 0.24f), radius = snapRingRadius, center = center)
-            drawCircle(color = Color(0xFF10B981), radius = snapRingRadius, center = center, style = Stroke(width = 3f))
         }
     }
 }
@@ -896,11 +1252,33 @@ private fun DrawingCanvas(
 private fun DrawScope.drawSingleStroke(stroke: DrawStroke) {
     if (stroke.points.isEmpty()) return
     val baseDim = minOf(size.width, size.height)
+
+    if (stroke.tool == DrawTool.TEXT) {
+        if (stroke.text.isBlank()) return
+        val p = stroke.points[0]
+        val textSizePx = (stroke.widthRatio * baseDim * 3.2f)
+            .coerceIn(baseDim * 0.025f, baseDim * 0.14f)
+        val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = stroke.colorArgb.toInt()
+            textSize = textSizePx
+            style = AndroidPaint.Style.FILL
+        }
+        val startX = p.x * size.width
+        var lineY = p.y * size.height
+        val lineStep = textSizePx * 1.25f
+        val native = drawContext.canvas.nativeCanvas
+        for (line in stroke.text.split("\n")) {
+            native.drawText(line, startX, lineY, paint)
+            lineY += lineStep
+        }
+        return
+    }
+
     val strokePx = (stroke.widthRatio * baseDim).coerceAtLeast(2f)
     val strokeColor = when (stroke.tool) {
         DrawTool.ERASER -> CanvasPaperColor
         DrawTool.HIGHLIGHTER -> Color(stroke.colorArgb).copy(alpha = 0.34f)
-        DrawTool.PEN, DrawTool.LINE -> Color(stroke.colorArgb)
+        DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> Color(stroke.colorArgb)
     }
 
     if (stroke.points.size == 1) {

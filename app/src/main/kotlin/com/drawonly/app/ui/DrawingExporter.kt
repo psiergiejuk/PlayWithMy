@@ -179,8 +179,29 @@ object DrawingExporter {
         val baseDim = min(width, height)
         for (stroke in strokes) {
             if (stroke.points.isEmpty()) continue
-            val strokePx = (stroke.widthRatio * baseDim).coerceAtLeast(2f)
             val baseColor = stroke.colorArgb.toInt()
+
+            if (stroke.tool == DrawTool.TEXT) {
+                if (stroke.text.isBlank()) continue
+                val p = stroke.points[0]
+                val textSizePx = (stroke.widthRatio * baseDim * 3.2f)
+                    .coerceIn(baseDim * 0.025f, baseDim * 0.14f)
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = baseColor
+                    textSize = textSizePx
+                    style = Paint.Style.FILL
+                }
+                val startX = p.x * width
+                var lineY = p.y * height
+                val lineStep = textSizePx * 1.25f
+                for (line in stroke.text.split("\n")) {
+                    canvas.drawText(line, startX, lineY, textPaint)
+                    lineY += lineStep
+                }
+                continue
+            }
+
+            val strokePx = (stroke.widthRatio * baseDim).coerceAtLeast(2f)
             val paintColor = when (stroke.tool) {
                 DrawTool.ERASER -> PAPER_COLOR_INT
                 DrawTool.HIGHLIGHTER -> Color.argb(
@@ -189,7 +210,7 @@ object DrawingExporter {
                     Color.green(baseColor),
                     Color.blue(baseColor)
                 )
-                DrawTool.PEN, DrawTool.LINE -> baseColor
+                DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> baseColor
             }
 
             if (stroke.points.size == 1) {
