@@ -1,0 +1,45 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Teal background -->
+    <path
+        android:fillColor="#0D9488"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- 3x3 Grid lines -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.82"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M43,22 L43,86 M65,22 L65,86 M22,43 L86,43 M22,65 L86,65" />
+    <!-- X in top-left -->
+    <path
+        android:strokeColor="#FDE047"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M26,26 L38,38 M38,26 L26,38" />
+    <!-- X in center -->
+    <path
+        android:strokeColor="#FDE047"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M48,48 L60,60 M60,48 L48,60" />
+    <!-- X in bottom-right -->
+    <path
+        android:strokeColor="#FDE047"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M70,70 L82,82 M82,70 L70,82" />
+    <!-- O in top-right -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.8"
+        android:pathData="M76,32 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+    <!-- O in bottom-left -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.8"
+        android:pathData="M32,76 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+</vector>

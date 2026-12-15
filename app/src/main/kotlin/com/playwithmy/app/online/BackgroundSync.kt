@@ -337,7 +337,6 @@ class OnlineSyncForegroundService : Service() {
             db = localDb,
             onIncomingMessage = { entity ->
                 serviceScope.launch {
-                    runCatching { api.ackPendingChat(profile.authToken, entity.peerId) }
                     val preview = when (entity.type) {
                         ChatMessageType.TEXT, ChatMessageType.GAME_RESULT -> entity.text
                         ChatMessageType.IMAGE -> "📷 Zdjęcie / Photo"
@@ -363,6 +362,11 @@ class OnlineSyncForegroundService : Service() {
                             stopSelf()
                         }
                     }
+                }
+            },
+            onPeerSyncDone = { peerId ->
+                serviceScope.launch {
+                    runCatching { api.ackPendingChat(profile.authToken, peerId) }
                 }
             }
         )

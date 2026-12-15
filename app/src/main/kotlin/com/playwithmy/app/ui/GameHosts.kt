@@ -541,24 +541,42 @@ fun DrawingGameHost(
     }
 }
 
+class WowViewModel : androidx.lifecycle.ViewModel() {
+    var difficulty: com.wordsonly.core.Difficulty = com.wordsonly.core.Difficulty.MEDIUM
+    var seed: Long = kotlin.random.Random.nextLong()
+    var lastLang: com.wordsonly.core.Language? = null
+    var controller: com.wordsonly.core.WordsOfWondersController? = null
+
+    fun ensureController(lang: com.wordsonly.core.Language): com.wordsonly.core.WordsOfWondersController {
+        val existing = controller
+        if (existing != null && lastLang == lang) return existing
+        val level = com.wordsonly.core.WordsOfWondersGenerator(kotlin.random.Random(seed)).generate(lang, difficulty)
+        val created = com.wordsonly.core.WordsOfWondersController(level)
+        controller = created
+        lastLang = lang
+        return created
+    }
+
+    fun startNewPuzzle(lang: com.wordsonly.core.Language, newDifficulty: com.wordsonly.core.Difficulty = difficulty): com.wordsonly.core.WordsOfWondersController {
+        difficulty = newDifficulty
+        seed = kotlin.random.Random.nextLong()
+        controller = null
+        return ensureController(lang)
+    }
+}
+
 @Composable
 fun WowGameHost(
     isPl: Boolean,
     hubTheme: com.playwithmy.app.data.HubTheme,
-    onExitToHub: () -> Unit
+    onExitToHub: () -> Unit,
+    wowViewModel: WowViewModel = viewModel()
 ) {
     BackHandler(onBack = onExitToHub)
 
     val lang = if (isPl) com.wordsonly.core.Language.PL else com.wordsonly.core.Language.EN
-    var difficulty by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf(com.wordsonly.core.Difficulty.MEDIUM)
-    }
-    var seed by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableLongStateOf(kotlin.random.Random.nextLong())
-    }
-    val controller = androidx.compose.runtime.remember(seed, lang, difficulty) {
-        val level = com.wordsonly.core.WordsOfWondersGenerator(kotlin.random.Random(seed)).generate(lang, difficulty)
-        com.wordsonly.core.WordsOfWondersController(level)
+    var controller by androidx.compose.runtime.remember(lang) {
+        androidx.compose.runtime.mutableStateOf(wowViewModel.ensureController(lang))
     }
     var state by androidx.compose.runtime.remember(controller) {
         androidx.compose.runtime.mutableStateOf(controller.state)
@@ -575,8 +593,8 @@ fun WowGameHost(
                 res
             },
             onSelectDifficulty = { newDiff ->
-                difficulty = newDiff
-                seed = kotlin.random.Random.nextLong()
+                controller = wowViewModel.startNewPuzzle(lang, newDiff)
+                state = controller.state
             },
             onShuffle = {
                 controller.shuffleWheel()
@@ -587,7 +605,155 @@ fun WowGameHost(
                 state = controller.state
             },
             onNextPuzzle = {
-                seed = kotlin.random.Random.nextLong()
+                controller = wowViewModel.startNewPuzzle(lang)
+                state = controller.state
+            }
+        )
+    }
+}
+
+@Composable
+fun TicTacToeGameHost(
+    isPl: Boolean,
+    hubTheme: com.playwithmy.app.data.HubTheme,
+    onExitToHub: () -> Unit,
+    tttViewModel: com.tictactoeonly.app.ui.TicTacToeViewModel = viewModel()
+) {
+    BackHandler(onBack = onExitToHub)
+
+    val controller = tttViewModel.controller
+    var state by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(controller.state)
+    }
+    var isAiThinking by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(
+        state.mode,
+        state.currentTurn,
+        state.status,
+        state.moveHistory.size
+    ) {
+        if (state.mode == com.tictactoeonly.app.ui.TttMode.VS_AI &&
+            !state.isGameOver &&
+            state.currentTurn == com.tictactoeonly.app.ui.TttMark.O
+        ) {
+            isAiThinking = true
+            kotlinx.coroutines.delay(260L)
+            controller.playAiTurn()
+            state = controller.state
+            isAiThinking = false
+        } else {
+            isAiThinking = false
+        }
+    }
+
+    PlayWithMyTheme(hubTheme) {
+        com.tictactoeonly.app.ui.TicTacToeScreen(
+            isPl = isPl,
+            state = state,
+            isAiThinking = isAiThinking,
+            isOnline = false,
+            onBack = onExitToHub,
+            onCellClick = { idx ->
+                if (isAiThinking) return@TicTacToeScreen
+                if (state.mode == com.tictactoeonly.app.ui.TttMode.VS_AI &&
+                    state.currentTurn != com.tictactoeonly.app.ui.TttMark.X
+                ) {
+                    return@TicTacToeScreen
+                }
+                if (controller.playCell(idx)) {
+                    state = controller.state
+                }
+            },
+            onUndo = {
+                if (!isAiThinking && controller.undo()) {
+                    state = controller.state
+                }
+            },
+            onNewRound = {
+                isAiThinking = false
+                controller.newRound()
+                state = controller.state
+            },
+            onSelectMode = { mode ->
+                isAiThinking = false
+                controller.setMode(mode)
+                state = controller.state
+            },
+            onSelectDifficulty = { diff ->
+                isAiThinking = false
+                controller.setDifficulty(diff)
+                state = controller.state
+            }
+        )
+    }
+}
+
+@Composable
+fun BattleshipGameHost(
+    isPl: Boolean,
+    hubTheme: com.playwithmy.app.data.HubTheme,
+    onExitToHub: () -> Unit,
+    bsViewModel: com.battleshiponly.app.ui.BattleshipViewModel = viewModel()
+) {
+    BackHandler(onBack = onExitToHub)
+
+    val controller = bsViewModel.controller
+    var state by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(controller.state)
+    }
+
+    // Automatic computer firing loop whenever it's CPU's turn (continues on hits!)
+    androidx.compose.runtime.LaunchedEffect(state.phase, state.isPlayerTurn, state.playerBoard.shots.size) {
+        if (state.phase == com.battleshiponly.app.ui.BsPhase.PLAYING && !state.isPlayerTurn) {
+            kotlinx.coroutines.delay(420L)
+            controller.playAiShot()
+            state = controller.state
+        }
+    }
+
+    PlayWithMyTheme(hubTheme) {
+        com.battleshiponly.app.ui.BattleshipScreen(
+            isPl = isPl,
+            state = state,
+            isOnline = false,
+            onBack = onExitToHub,
+            onRandomizeFleet = {
+                controller.randomizePlayerFleet()
+                state = controller.state
+            },
+            onClearFleet = {
+                controller.clearPlayerFleet()
+                state = controller.state
+            },
+            onToggleOrientation = {
+                controller.togglePlacementOrientation()
+                state = controller.state
+            },
+            onPlaceShipCell = { pos ->
+                if (controller.placeNextShipAt(pos)) {
+                    state = controller.state
+                }
+            },
+            onStartOrReady = {
+                if (controller.startBattle()) {
+                    state = controller.state
+                }
+            },
+            onFireAtEnemy = { pos ->
+                if (controller.playerFireAt(pos) != null) {
+                    state = controller.state
+                }
+            },
+            onNewMatch = {
+                controller.newMatch()
+                state = controller.state
+            },
+            onSelectDifficulty = { diff ->
+                controller.setDifficulty(diff)
+                state = controller.state
             }
         )
     }

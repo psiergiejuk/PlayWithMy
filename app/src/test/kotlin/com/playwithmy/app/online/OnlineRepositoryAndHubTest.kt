@@ -148,6 +148,8 @@ class OnlineRepositoryAndHubTest {
             assertTrue(s.checkersTitle.isNotBlank())
             assertTrue(s.drawTitle.isNotBlank())
             assertTrue(s.wowTitle.isNotBlank())
+            assertTrue(s.tictactoeTitle.isNotBlank())
+            assertTrue(s.battleshipTitle.isNotBlank())
             for (theme in HubTheme.entries) {
                 assertTrue(s.themeName(theme).isNotBlank())
             }

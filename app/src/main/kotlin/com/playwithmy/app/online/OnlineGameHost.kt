@@ -20,7 +20,6 @@ import com.playwithmy.app.data.HubTheme
 import com.playwithmy.app.ui.PlayWithMyGame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -98,6 +97,18 @@ fun OnlineGameHost(
             onlineViewModel = onlineViewModel
         )
         PlayWithMyGame.WOW -> OnlineWowCoopGame(
+            activeGame = activeGame,
+            hubLanguage = hubLanguage,
+            hubTheme = hubTheme,
+            onlineViewModel = onlineViewModel
+        )
+        PlayWithMyGame.TICTACTOE -> OnlineTicTacToeGame(
+            activeGame = activeGame,
+            hubLanguage = hubLanguage,
+            hubTheme = hubTheme,
+            onlineViewModel = onlineViewModel
+        )
+        PlayWithMyGame.BATTLESHIP -> OnlineBattleshipGame(
             activeGame = activeGame,
             hubLanguage = hubLanguage,
             hubTheme = hubTheme,
@@ -188,7 +199,7 @@ private fun OnlineFourGame(
     }
 
     LaunchedEffect(activeGame) {
-        onlineViewModel.p2pMessages.collectLatest { msg ->
+        onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "four_drop" -> {
                     val col = msg.optInt("col", -1)
@@ -340,7 +351,7 @@ private fun OnlineCheckersGame(
     }
 
     LaunchedEffect(activeGame) {
-        onlineViewModel.p2pMessages.collectLatest { msg ->
+        onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "checkers_move" -> {
                     val from = com.checkersonly.core.Pos(msg.getInt("fr"), msg.getInt("fc"))
@@ -470,8 +481,16 @@ private fun OnlineWordsCoopGame(
     }
 
     LaunchedEffect(activeGame) {
+        if (!activeGame.isHost) {
+            onlineViewModel.sendP2pMessage(JSONObject().put("type", "words_seed_req"))
+        }
         onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
+                "words_seed_req" -> {
+                    if (activeGame.isHost) {
+                        onlineViewModel.sendP2pMessage(JSONObject().put("type", "words_seed").put("seed", seed))
+                    }
+                }
                 "words_seed" -> {
                     remoteSelection = null
                     seed = msg.getLong("seed")
@@ -611,8 +630,16 @@ private fun OnlineSudokuCoopGame(
     }
 
     LaunchedEffect(activeGame) {
+        if (!activeGame.isHost) {
+            onlineViewModel.sendP2pMessage(JSONObject().put("type", "sudoku_seed_req"))
+        }
         onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
+                "sudoku_seed_req" -> {
+                    if (activeGame.isHost) {
+                        onlineViewModel.sendP2pMessage(JSONObject().put("type", "sudoku_seed").put("seed", seed))
+                    }
+                }
                 "sudoku_seed" -> {
                     remoteSelected = null
                     seed = msg.getLong("seed")
@@ -945,8 +972,16 @@ private fun OnlineWowCoopGame(
     }
 
     LaunchedEffect(activeGame) {
+        if (!activeGame.isHost) {
+            onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_seed_req"))
+        }
         onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
+                "wow_seed_req" -> {
+                    if (activeGame.isHost) {
+                        onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_seed").put("seed", seed))
+                    }
+                }
                 "wow_seed" -> {
                     remotePreview = ""
                     seed = msg.getLong("seed")
@@ -1002,6 +1037,392 @@ private fun OnlineWowCoopGame(
                 val nextSeed = Random.nextLong()
                 seed = nextSeed
                 onlineViewModel.sendP2pMessage(JSONObject().put("type", "wow_seed").put("seed", nextSeed))
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnlineTicTacToeGame(
+    activeGame: ActiveOnlineGame,
+    hubLanguage: HubLanguage,
+    hubTheme: HubTheme,
+    onlineViewModel: OnlineViewModel
+) {
+    val scope = rememberCoroutineScope()
+    val coreMode = if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU) {
+        com.tictactoeonly.app.ui.TttMode.VS_AI
+    } else {
+        com.tictactoeonly.app.ui.TttMode.TWO_PLAYERS
+    }
+    val controller = remember(activeGame) {
+        com.tictactoeonly.app.ui.TicTacToeController(
+            mode = coreMode,
+            difficulty = com.tictactoeonly.app.ui.TttDifficulty.valueOf(activeGame.difficulty.name)
+        )
+    }
+    var state by remember(activeGame) { mutableStateOf(controller.state) }
+    var isAiThinking by remember { mutableStateOf(false) }
+    var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
+    val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.isGameOver) {
+        if (state.isGameOver && !recordedGameOver) {
+            recordedGameOver = true
+            val outcome = when (state.status) {
+                com.tictactoeonly.app.ui.TttStatus.DRAW -> OnlineGameOutcome.DRAW
+                com.tictactoeonly.app.ui.TttStatus.X_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU || activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                com.tictactoeonly.app.ui.TttStatus.O_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.VS_FRIEND && !activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                else -> OnlineGameOutcome.DRAW
+            }
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.TICTACTOE,
+                mode = activeGame.mode,
+                outcome = outcome,
+                durationSeconds = elapsed,
+                detailCount = state.moveHistory.size
+            )
+        } else if (!state.isGameOver) {
+            recordedGameOver = false
+        }
+    }
+
+    fun triggerHostAiIfNeeded() {
+        if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU &&
+            activeGame.isHost &&
+            !controller.state.isGameOver &&
+            controller.state.currentTurn == com.tictactoeonly.app.ui.TttMark.O
+        ) {
+            isAiThinking = true
+            scope.launch {
+                delay(280L)
+                val aiMove = withContext(Dispatchers.Default) { controller.playAiTurn() }
+                state = controller.state
+                isAiThinking = false
+                if (aiMove != null) {
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject().put("type", "ttt_move").put("idx", aiMove)
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeGame) {
+        onlineViewModel.p2pMessages.collect { msg ->
+            when (msg.optString("type")) {
+                "ttt_move" -> {
+                    val idx = msg.optInt("idx", -1)
+                    if (idx in 0..8 && controller.playCell(idx)) {
+                        state = controller.state
+                        triggerHostAiIfNeeded()
+                    }
+                }
+                "ttt_reset" -> {
+                    controller.newRound()
+                    state = controller.state
+                }
+            }
+        }
+    }
+
+    val isPl = hubLanguage == HubLanguage.PL
+    val xLabel = when {
+        activeGame.mode == OnlinePlayMode.USERS_VS_CPU -> if (isPl) "Wy (X)" else "Team (X)"
+        activeGame.isHost -> if (isPl) "Ty (X)" else "You (X)"
+        else -> if (isPl) "Znajomy (X)" else "Friend (X)"
+    }
+    val oLabel = when {
+        activeGame.mode == OnlinePlayMode.USERS_VS_CPU -> if (isPl) "Komputer (O)" else "CPU (O)"
+        !activeGame.isHost -> if (isPl) "Ty (O)" else "You (O)"
+        else -> if (isPl) "Znajomy (O)" else "Friend (O)"
+    }
+
+    com.playwithmy.app.ui.PlayWithMyTheme(hubTheme) {
+        com.tictactoeonly.app.ui.TicTacToeScreen(
+            isPl = isPl,
+            state = state,
+            isAiThinking = isAiThinking,
+            isOnline = true,
+            xLabel = xLabel,
+            oLabel = oLabel,
+            onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+            onCellClick = { idx ->
+                val myTurn = when (activeGame.mode) {
+                    OnlinePlayMode.VS_FRIEND -> {
+                        val myMark = if (activeGame.isHost) com.tictactoeonly.app.ui.TttMark.X else com.tictactoeonly.app.ui.TttMark.O
+                        state.currentTurn == myMark
+                    }
+                    else -> state.currentTurn == com.tictactoeonly.app.ui.TttMark.X
+                }
+                if (!myTurn || isAiThinking) return@TicTacToeScreen
+                if (controller.playCell(idx)) {
+                    state = controller.state
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "ttt_move").put("idx", idx))
+                    triggerHostAiIfNeeded()
+                }
+            },
+            onUndo = null,
+            onNewRound = {
+                controller.newRound()
+                state = controller.state
+                onlineViewModel.sendP2pMessage(JSONObject().put("type", "ttt_reset"))
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnlineBattleshipGame(
+    activeGame: ActiveOnlineGame,
+    hubLanguage: HubLanguage,
+    hubTheme: HubTheme,
+    onlineViewModel: OnlineViewModel
+) {
+    var state by remember(activeGame) {
+        mutableStateOf(
+            com.battleshiponly.app.ui.BsGameState(
+                phase = com.battleshiponly.app.ui.BsPhase.SETUP,
+                playerBoard = com.battleshiponly.app.ui.BsBoard.randomFleet(),
+                enemyBoard = com.battleshiponly.app.ui.BsBoard(),
+                isPlayerTurn = activeGame.isHost,
+                lastMessagePl = "Rozstaw flotę i kliknij Gotowy!",
+                lastMessageEn = "Place your fleet and tap Ready!"
+            )
+        )
+    }
+    var localReady by remember(activeGame) { mutableStateOf(false) }
+    var peerReady by remember(activeGame) { mutableStateOf(false) }
+    var awaitingShotAck by remember(activeGame) { mutableStateOf(false) }
+    var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
+    val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
+
+    fun maybeStartOnlineBattle() {
+        if (localReady && peerReady && state.phase == com.battleshiponly.app.ui.BsPhase.SETUP) {
+            state = state.copy(
+                phase = com.battleshiponly.app.ui.BsPhase.PLAYING,
+                isPlayerTurn = activeGame.isHost,
+                lastMessagePl = if (activeGame.isHost) "Bitwa! Twoja kolej — strzelaj!" else "Bitwa! Kolej znajomego...",
+                lastMessageEn = if (activeGame.isHost) "Battle! Your turn — fire!" else "Battle! Friend's turn..."
+            )
+        }
+    }
+
+    LaunchedEffect(state.phase) {
+        if (state.isGameOver && !recordedGameOver) {
+            recordedGameOver = true
+            val outcome = if (state.phase == com.battleshiponly.app.ui.BsPhase.PLAYER_WON) {
+                OnlineGameOutcome.WIN
+            } else {
+                OnlineGameOutcome.LOSS
+            }
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.BATTLESHIP,
+                mode = activeGame.mode,
+                outcome = outcome,
+                durationSeconds = elapsed,
+                detailCount = state.playerShots
+            )
+        } else if (!state.isGameOver) {
+            recordedGameOver = false
+        }
+    }
+
+    LaunchedEffect(activeGame) {
+        onlineViewModel.p2pMessages.collect { msg ->
+            when (msg.optString("type")) {
+                "bs_ready" -> {
+                    val wasPeerReady = peerReady
+                    peerReady = true
+                    if (localReady && !wasPeerReady) {
+                        onlineViewModel.sendP2pMessage(JSONObject().put("type", "bs_ready"))
+                    }
+                    maybeStartOnlineBattle()
+                }
+                "bs_shot" -> {
+                    val pos = com.battleshiponly.app.ui.BsPos(msg.optInt("r", -1), msg.optInt("c", -1))
+                    val res = state.playerBoard.receiveShot(pos) ?: return@collect
+                    val (nextPlayerBoard, outcome) = res
+                    val lost = outcome.allSunk
+                    state = state.copy(
+                        playerBoard = nextPlayerBoard,
+                        phase = if (lost) com.battleshiponly.app.ui.BsPhase.ENEMY_WON else state.phase,
+                        isPlayerTurn = if (lost) false else !outcome.hit,
+                        enemyWins = state.enemyWins + if (lost) 1 else 0,
+                        lastMessagePl = when {
+                            lost -> "Przegrana — znajomy zatopił Twoją flotę!"
+                            outcome.sunk -> "Znajomy zatopił Twój statek! Strzela dalej..."
+                            outcome.hit -> "Znajomy trafił! Strzela dalej..."
+                            else -> "Znajomy spudłował — Twoja kolej!"
+                        },
+                        lastMessageEn = when {
+                            lost -> "Defeat — friend sank your fleet!"
+                            outcome.sunk -> "Friend sank your ship! Shooting again..."
+                            outcome.hit -> "Friend hit! Shooting again..."
+                            else -> "Friend missed — your turn!"
+                        }
+                    )
+                    val sunkArr = org.json.JSONArray()
+                    outcome.sunkShipCells.forEach { c ->
+                        sunkArr.put(org.json.JSONArray().put(c.row).put(c.col))
+                    }
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "bs_result")
+                            .put("r", pos.row)
+                            .put("c", pos.col)
+                            .put("hit", outcome.hit)
+                            .put("sunk", outcome.sunk)
+                            .put("sunkCells", sunkArr)
+                            .put("allSunk", outcome.allSunk)
+                    )
+                }
+                "bs_result" -> {
+                    awaitingShotAck = false
+                    val pos = com.battleshiponly.app.ui.BsPos(msg.optInt("r", -1), msg.optInt("c", -1))
+                    val hit = msg.optBoolean("hit", false)
+                    val sunk = msg.optBoolean("sunk", false)
+                    val allSunk = msg.optBoolean("allSunk", false)
+                    val sunkCells = mutableListOf<com.battleshiponly.app.ui.BsPos>()
+                    val arr = msg.optJSONArray("sunkCells")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val pair = arr.optJSONArray(i) ?: continue
+                            if (pair.length() >= 2) {
+                                sunkCells.add(com.battleshiponly.app.ui.BsPos(pair.getInt(0), pair.getInt(1)))
+                            }
+                        }
+                    }
+                    val outcome = com.battleshiponly.app.ui.BsShotOutcome(
+                        pos = pos,
+                        hit = hit,
+                        sunk = sunk,
+                        sunkShipCells = sunkCells,
+                        allSunk = allSunk
+                    )
+                    val nextEnemy = state.enemyBoard.applyRemoteShotResult(outcome)
+                    state = state.copy(
+                        enemyBoard = nextEnemy,
+                        phase = if (allSunk) com.battleshiponly.app.ui.BsPhase.PLAYER_WON else state.phase,
+                        isPlayerTurn = if (allSunk) false else hit,
+                        playerShots = state.playerShots + 1,
+                        playerHits = state.playerHits + if (hit) 1 else 0,
+                        playerWins = state.playerWins + if (allSunk) 1 else 0,
+                        lastMessagePl = when {
+                            allSunk -> "Zwycięstwo! Zatopiłeś całą flotę znajomego!"
+                            sunk -> "Trafiony zatopiony! Strzelasz dalej!"
+                            hit -> "Trafiony! Strzelasz dalej!"
+                            else -> "Pudło! Kolej znajomego..."
+                        },
+                        lastMessageEn = when {
+                            allSunk -> "Victory! You sank your friend's fleet!"
+                            sunk -> "Hit & Sunk! Shoot again!"
+                            hit -> "Hit! Shoot again!"
+                            else -> "Miss! Friend's turn..."
+                        }
+                    )
+                }
+                "bs_reset" -> {
+                    localReady = false
+                    peerReady = false
+                    awaitingShotAck = false
+                    state = state.copy(
+                        phase = com.battleshiponly.app.ui.BsPhase.SETUP,
+                        playerBoard = com.battleshiponly.app.ui.BsBoard.randomFleet(),
+                        enemyBoard = com.battleshiponly.app.ui.BsBoard(),
+                        isPlayerTurn = activeGame.isHost,
+                        playerShots = 0,
+                        playerHits = 0,
+                        lastMessagePl = "Nowa runda — rozstaw flotę i kliknij Gotowy!",
+                        lastMessageEn = "New match — place fleet and tap Ready!"
+                    )
+                }
+            }
+        }
+    }
+
+    val isPl = hubLanguage == HubLanguage.PL
+    com.playwithmy.app.ui.PlayWithMyTheme(hubTheme) {
+        com.battleshiponly.app.ui.BattleshipScreen(
+            isPl = isPl,
+            state = state,
+            isOnline = true,
+            waitingForOpponentReady = localReady && !peerReady,
+            opponentLabel = if (isPl) "Znajomy" else "Friend",
+            onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+            onRandomizeFleet = {
+                if (state.phase == com.battleshiponly.app.ui.BsPhase.SETUP && !localReady) {
+                    state = state.copy(playerBoard = com.battleshiponly.app.ui.BsBoard.randomFleet())
+                }
+            },
+            onClearFleet = {
+                if (state.phase == com.battleshiponly.app.ui.BsPhase.SETUP && !localReady) {
+                    state = state.copy(playerBoard = com.battleshiponly.app.ui.BsBoard())
+                }
+            },
+            onToggleOrientation = {
+                state = state.copy(placementHorizontal = !state.placementHorizontal)
+            },
+            onPlaceShipCell = { pos ->
+                if (state.phase == com.battleshiponly.app.ui.BsPhase.SETUP && !localReady) {
+                    val size = state.nextShipSizeToPlace ?: return@BattleshipScreen
+                    val placed = state.playerBoard.placeShip(pos, size, state.placementHorizontal)
+                    if (placed != null) {
+                        state = state.copy(playerBoard = placed)
+                    }
+                }
+            },
+            onStartOrReady = {
+                if (state.phase == com.battleshiponly.app.ui.BsPhase.SETUP && state.isFleetReady && !localReady) {
+                    localReady = true
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "bs_ready"))
+                    maybeStartOnlineBattle()
+                }
+            },
+            onFireAtEnemy = { pos ->
+                if (state.phase == com.battleshiponly.app.ui.BsPhase.PLAYING &&
+                    state.isPlayerTurn &&
+                    !awaitingShotAck &&
+                    pos !in state.enemyBoard.shots
+                ) {
+                    awaitingShotAck = true
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "bs_shot")
+                            .put("r", pos.row)
+                            .put("c", pos.col)
+                    )
+                }
+            },
+            onNewMatch = {
+                localReady = false
+                peerReady = false
+                awaitingShotAck = false
+                state = state.copy(
+                    phase = com.battleshiponly.app.ui.BsPhase.SETUP,
+                    playerBoard = com.battleshiponly.app.ui.BsBoard.randomFleet(),
+                    enemyBoard = com.battleshiponly.app.ui.BsBoard(),
+                    isPlayerTurn = activeGame.isHost,
+                    playerShots = 0,
+                    playerHits = 0,
+                    lastMessagePl = "Nowa runda — rozstaw flotę i kliknij Gotowy!",
+                    lastMessageEn = "New match — place fleet and tap Ready!"
+                )
+                onlineViewModel.sendP2pMessage(JSONObject().put("type", "bs_reset"))
             }
         )
     }

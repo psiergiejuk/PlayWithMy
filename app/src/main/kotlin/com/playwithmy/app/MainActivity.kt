@@ -21,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.playwithmy.app.data.HubRepository
@@ -44,6 +48,7 @@ import com.playwithmy.app.online.OnlineGameHost
 import com.playwithmy.app.online.OnlineViewModel
 import com.playwithmy.app.online.P2pConnectionState
 import com.playwithmy.app.online.VideoPipOverlay
+import com.playwithmy.app.ui.BattleshipGameHost
 import com.playwithmy.app.ui.CheckersGameHost
 import com.playwithmy.app.ui.DrawingGameHost
 import com.playwithmy.app.ui.FourGameHost
@@ -53,6 +58,7 @@ import com.playwithmy.app.ui.PlayWithMyGame
 import com.playwithmy.app.ui.PlayWithMyHubScreen
 import com.playwithmy.app.ui.PlayWithMyTheme
 import com.playwithmy.app.ui.SudokuGameHost
+import com.playwithmy.app.ui.TicTacToeGameHost
 import com.playwithmy.app.ui.WordsGameHost
 import com.playwithmy.app.ui.hubStringsFor
 import kotlinx.coroutines.launch
@@ -66,7 +72,9 @@ private enum class HubDestination {
     FOUR,
     CHECKERS,
     DRAW,
-    WOW
+    WOW,
+    TICTACTOE,
+    BATTLESHIP
 }
 
 class MainActivity : ComponentActivity() {
@@ -136,6 +144,20 @@ private fun PlayWithMyApp(
     var showExitConfirm by remember { mutableStateOf(false) }
     val strings = hubStringsFor(hubSettings.language)
     val isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL
+
+    // Safely pause/resume WebRTC camera when app goes to background (Home / phone call)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, onlineViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> onlineViewModel.p2pManager.pauseCameraForBackground()
+                Lifecycle.Event.ON_START -> onlineViewModel.p2pManager.resumeCameraForForeground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(openOnlineLobbyTrigger, pendingChatPeerId) {
         if (openOnlineLobbyTrigger > 0) {
@@ -240,6 +262,8 @@ private fun PlayWithMyApp(
                                 PlayWithMyGame.CHECKERS -> HubDestination.CHECKERS
                                 PlayWithMyGame.DRAW -> HubDestination.DRAW
                                 PlayWithMyGame.WOW -> HubDestination.WOW
+                                PlayWithMyGame.TICTACTOE -> HubDestination.TICTACTOE
+                                PlayWithMyGame.BATTLESHIP -> HubDestination.BATTLESHIP
                             }
                         },
                         onOpenOnlineLobby = { destination = HubDestination.ONLINE_LOBBY },
@@ -293,6 +317,18 @@ private fun PlayWithMyApp(
                 )
 
                 HubDestination.WOW -> WowGameHost(
+                    isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL,
+                    hubTheme = hubSettings.theme,
+                    onExitToHub = { destination = HubDestination.HUB }
+                )
+
+                HubDestination.TICTACTOE -> TicTacToeGameHost(
+                    isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL,
+                    hubTheme = hubSettings.theme,
+                    onExitToHub = { destination = HubDestination.HUB }
+                )
+
+                HubDestination.BATTLESHIP -> BattleshipGameHost(
                     isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL,
                     hubTheme = hubSettings.theme,
                     onExitToHub = { destination = HubDestination.HUB }

@@ -1,6 +1,9 @@
 package com.playwithmy.app.online
 
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +81,7 @@ class WebRtcP2pManager(
     private var audioSender: RtpSender? = null
 
     private var videoCapturer: CameraVideoCapturer? = null
+    private var cameraPausedInBackground: Boolean = false
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoSender: RtpSender? = null
@@ -368,9 +372,50 @@ class WebRtcP2pManager(
             }
             localAudioTrack?.setEnabled(true)
             _micEnabled.value = true
+            configureCommunicationAudio(enable = true)
         } else {
             localAudioTrack?.setEnabled(false)
             _micEnabled.value = false
+            configureCommunicationAudio(enable = false)
+        }
+    }
+
+    fun pauseCameraForBackground() {
+        if (_cameraEnabled.value && videoCapturer != null && !cameraPausedInBackground) {
+            cameraPausedInBackground = true
+            runCatching { videoCapturer?.stopCapture() }
+        }
+    }
+
+    fun resumeCameraForForeground() {
+        if (_cameraEnabled.value && videoCapturer != null && cameraPausedInBackground) {
+            cameraPausedInBackground = false
+            runCatching { videoCapturer?.startCapture(320, 240, 15) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureCommunicationAudio(enable: Boolean) {
+        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (enable) {
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val speaker = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speaker != null) am.setCommunicationDevice(speaker)
+                } else {
+                    am.isSpeakerphoneOn = true
+                }
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    am.isSpeakerphoneOn = false
+                }
+                am.mode = AudioManager.MODE_NORMAL
+            }
         }
     }
 
@@ -416,6 +461,8 @@ class WebRtcP2pManager(
         runCatching { videoCapturer?.stopCapture() }
         runCatching { videoCapturer?.dispose() }
         videoCapturer = null
+        cameraPausedInBackground = false
+        configureCommunicationAudio(enable = false)
 
         runCatching { surfaceTextureHelper?.dispose() }
         surfaceTextureHelper = null

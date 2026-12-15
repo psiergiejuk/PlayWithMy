@@ -5,7 +5,7 @@ plugins {
 }
 
 base {
-    archivesName.set("PlayWithMy-v1.4")
+    archivesName.set("PlayWithMy-v1.5")
 }
 
 android {
@@ -16,8 +16,8 @@ android {
         applicationId = "com.playwithmy.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "v1.4"
+        versionCode = 7
+        versionName = "v1.5"
     }
 
     buildTypes {
@@ -92,6 +92,7 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    forkEvery = 1
     extensions.configure<JacocoTaskExtension> {
         isIncludeNoLocationClasses = true
         excludes = listOf("jdk.internal.*")

@@ -108,7 +108,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    private val _p2pMessages = MutableSharedFlow<JSONObject>(extraBufferCapacity = 32)
+    private val _p2pMessages = MutableSharedFlow<JSONObject>(extraBufferCapacity = 128)
     val p2pMessages: SharedFlow<JSONObject> = _p2pMessages.asSharedFlow()
 
     val p2pManager = WebRtcP2pManager(
@@ -125,6 +125,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         onMessageDelivered = { peerId, _ ->
             refreshChatState(peerId)
             BackgroundSyncCoordinator.onPendingQueueChanged(getApplication())
+        },
+        onPeerSyncDone = { peerId ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val token = profile.value.authToken
+                if (token.isNotBlank()) {
+                    runCatching { api.ackPendingChat(token, peerId) }
+                }
+            }
         }
     )
 
@@ -187,12 +195,18 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     if (fresh.isApproved) {
                         openUserSocketIfNeeded(fresh.authToken)
                         syncAvatarIfNeeded(fresh.authToken, fresh.userId, fresh.avatarVersion)
+                        val pendingOutgoingByPeer = withContext(Dispatchers.IO) {
+                            localDb.getPeersWithPendingOutgoing()
+                        }
                         runCatching { api.listFriends(fresh.authToken) }
                             .onSuccess { list ->
                                 _friends.value = list
+                                var syncTriggered = false
                                 list.forEach { f ->
                                     syncAvatarIfNeeded(fresh.authToken, f.userId, f.avatarVersion)
-                                    if (f.pendingMessages > 0 && f.online) {
+                                    val hasOutgoing = (pendingOutgoingByPeer[f.userId.uppercase()] ?: 0) > 0
+                                    if (!syncTriggered && f.online && (f.pendingMessages > 0 || hasOutgoing)) {
+                                        syncTriggered = true
                                         triggerP2pChatSync(fresh.authToken, fresh.userId, f.userId)
                                     }
                                 }
@@ -573,10 +587,6 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 localDb.markPeerRead(entity.peerId)
             }
             refreshChatState(entity.peerId)
-            val token = profile.value.authToken
-            if (token.isNotBlank()) {
-                runCatching { api.ackPendingChat(token, entity.peerId) }
-            }
             if (!isViewingThisChat) {
                 val senderName = _friends.value.firstOrNull {
                     it.userId.equals(entity.peerId, ignoreCase = true)

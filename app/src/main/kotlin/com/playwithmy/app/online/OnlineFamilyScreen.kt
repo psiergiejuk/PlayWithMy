@@ -1001,6 +1001,27 @@ private fun SharedP2pLobbySection(
                 modifier = Modifier.weight(1f)
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OnlineGameTileCard(
+                title = if (isPl) "Kółko i Krzyżyk" else "Tic-Tac-Toe",
+                iconRes = R.drawable.ic_game_tictactoe,
+                primaryLabel = "1 vs 1",
+                onPrimary = { requestLaunch(PlayWithMyGame.TICTACTOE, OnlinePlayMode.VS_FRIEND) },
+                secondaryLabel = if (isPl) "Razem vs CPU" else "Team vs CPU",
+                onSecondary = { requestLaunch(PlayWithMyGame.TICTACTOE, OnlinePlayMode.USERS_VS_CPU) },
+                modifier = Modifier.weight(1f)
+            )
+            OnlineGameTileCard(
+                title = if (isPl) "Statki" else "Battleship",
+                iconRes = R.drawable.ic_game_battleship,
+                primaryLabel = "1 vs 1",
+                onPrimary = { requestLaunch(PlayWithMyGame.BATTLESHIP, OnlinePlayMode.VS_FRIEND) },
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 

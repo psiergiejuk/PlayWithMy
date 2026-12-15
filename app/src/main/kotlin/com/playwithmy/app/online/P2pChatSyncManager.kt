@@ -36,7 +36,8 @@ class P2pChatSyncManager(
     private val api: PlayWithMyApi,
     private val db: LocalOnlineDb,
     private val onIncomingMessage: (ChatMessageEntity) -> Unit,
-    private val onMessageDelivered: (peerId: String, messageId: String) -> Unit
+    private val onMessageDelivered: (peerId: String, messageId: String) -> Unit,
+    private val onPeerSyncDone: (peerId: String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -266,9 +267,17 @@ class P2pChatSyncManager(
 
         scope.launch {
             val pending = db.getPendingOutgoing(peerId)
+            var sentAll = true
             for (msg in pending) {
-                if (dataChannel?.state() != DataChannel.State.OPEN) break
+                if (dataChannel?.state() != DataChannel.State.OPEN) {
+                    sentAll = false
+                    break
+                }
                 sendEntityOverDataChannel(msg)
+            }
+            if (sentAll && pending.isNotEmpty() && dataChannel?.state() == DataChannel.State.OPEN) {
+                waitForBufferSpace()
+                sendRawJson(JSONObject().put("type", "chat_sync_done"))
             }
         }
     }
@@ -429,6 +438,9 @@ class P2pChatSyncManager(
                     db.markMessageDelivered(id)
                     onMessageDelivered(peerId, id)
                 }
+            }
+            "chat_sync_done" -> {
+                onPeerSyncDone(peerId)
             }
         }
     }

@@ -63,7 +63,9 @@ enum class PlayWithMyGame {
     FOUR,
     CHECKERS,
     DRAW,
-    WOW
+    WOW,
+    TICTACTOE,
+    BATTLESHIP
 }
 
 private val HubLightColors = lightColorScheme(
@@ -322,6 +324,18 @@ fun PlayWithMyHubScreen(
                         title = strings.wowTitle,
                         desc = strings.wowDesc,
                         iconRes = R.drawable.ic_game_wow
+                    ),
+                    GameTileData(
+                        game = PlayWithMyGame.TICTACTOE,
+                        title = strings.tictactoeTitle,
+                        desc = strings.tictactoeDesc,
+                        iconRes = R.drawable.ic_game_tictactoe
+                    ),
+                    GameTileData(
+                        game = PlayWithMyGame.BATTLESHIP,
+                        title = strings.battleshipTitle,
+                        desc = strings.battleshipDesc,
+                        iconRes = R.drawable.ic_game_battleship
                     )
                 )
 

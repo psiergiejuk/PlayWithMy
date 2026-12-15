@@ -1,5 +1,15 @@
 # Changelog — PlayWithMy
 
+## v1.5 (2026-12-16)
+- **Nowa gra — Kółko i Krzyżyk (Tic-Tac-Toe):** tryb z komputerem (4 poziomy AI, na Ekspercie niepokonany Minimax alpha-beta), 2 graczy lokalnie, licznik wyników, podświetlenie linii wygrywającej, Cofnij oraz tryb **Online P2P** (`1 vs 1` i `Razem vs CPU`).
+- **Nowa gra — Statki (Battleship):** plansza 10×10 z klasyczną polską flotą bez stykania się statków, losowanie i ręczne rozstawianie, automatyczne oznaczanie wody wokół zatopionego statku, dodatkowy strzał po trafieniu, 4 poziomy AI (do mapy prawdopodobieństwa na Ekspercie) oraz tryb **Online P2P `1 vs 1`**.
+- **Niezawodność P2P i cyklu życia:**
+  - Czaty P2P: kasowanie flagi `PendingChatFlag` dopiero po `chat_sync_done` całej paczki + automatyczne dosyłanie własnych `PENDING` przy odświeżaniu lobby.
+  - Gry Online: zastąpienie `collectLatest` przez `collect` w Czwórkach/Warcabach, większy bufor `p2pMessages` (128), aktywne żądanie `*_seed_req` w Wykreślankach/Sudoku/Słowach ze Słów (eliminacja rozjazdu plansz) oraz potwierdzanie `bs_ready` w Statkach.
+  - Rozmowy wideo/audio P2P: bezpieczne zatrzymywanie/wznawianie kamery w `ON_STOP`/`ON_START` (ochrona przed czarnym ekranem po minimalizacji lub połączeniu telefonicznym) oraz tryb głośnomówiący `MODE_IN_COMMUNICATION`.
+  - Dodany `WowViewModel` (wszystkie 8 gier zachowuje stan przy obrotach i zmianach konfiguracji).
+- **Testy:** rozszerzony pakiet do **145 testów Androida** (jednostkowe + UI Compose na Robolectric dla Kółka i Krzyżyka, Statków, Rysowania i Hubu, z izolacją `forkEvery = 1`) + 11 testów serwera (`pytest`).
+
 ## v1.4 (2026-12-15)
 - **Rysowanie — Zoom In / Zoom Out i nawigacja:** pigułka powiększenia (`-` / `100%` / `+` do `500%`, kliknięcie procentu resetuje) oraz szczypanie i przesuwanie dwoma palcami z precyzyjnym przeliczaniem współrzędnych dla pisaka, linii, węzłów i tekstu.
 - **Rysowanie — narzędzie Tekst:** wpisywanie tekstu (w tym wieloliniowego) w dowolnym miejscu na tablicy w wybranym kolorze i rozmiarze; pełne wsparcie dla Cofnij/Ponów, wielu stron, P2P oraz eksportu PNG i PDF.
