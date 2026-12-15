@@ -1,5 +1,8 @@
 # Changelog — PlayWithMy
 
+## v1.3.1 (2026-12-15)
+- **CI/CD GitHub Actions:** automatyczne testy Androida (128 testów w tym Robolectric + Compose UI), testy serwera (`pytest`), stabilizacja testów czasowych AI na CI, mirror Maven Central (Google) eliminujący błędy HTTP 429 oraz automatyczne publikowanie GitHub Releases z changelogiem i plikiem APK przy tagach `v*`.
+
 ## v1.3 (2026-12-15)
 - **Rysowanie — linie proste i edytor wektorowy:** narzędzie linii prostych z punktu do punktu, ograniczenie kąta (`Dowolny`, `90°`, `45°`, `30°`), podgląd kąta na żywo oraz magnetyczne przyciąganie do punktów początkowych i końcowych istniejących linii (`Do punktów`) z widocznymi węzłami.
 - **Rysowanie — wielostronicowość i eksport:** obsługa wielu stron (`Nowa strona`, przełącznik `< 1 / N >`, synchronizacja stron P2P), czyszczenie bieżącej strony oraz eksport do **PNG** (bieżąca strona) i wektorowego **PDF** (wszystkie strony) z zapisem i udostępnianiem.
