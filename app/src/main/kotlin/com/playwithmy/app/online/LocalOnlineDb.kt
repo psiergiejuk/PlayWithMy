@@ -216,6 +216,35 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
     }
 
     @Synchronized
+    fun getPeersWithPendingOutgoing(): Map<String, Int> {
+        val result = linkedMapOf<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT peer_id, COUNT(*) FROM chat_messages " +
+                "WHERE direction = ? AND status = ? GROUP BY peer_id ORDER BY MIN(timestamp) ASC",
+            arrayOf(ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val peerId = c.getString(0)
+                val count = c.getInt(1)
+                if (peerId.isNotBlank() && count > 0) {
+                    result[peerId.uppercase()] = count
+                }
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun getTotalPendingOutgoingCount(): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM chat_messages WHERE direction = ? AND status = ?",
+            arrayOf(ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    @Synchronized
     fun getChatSummaries(): Map<String, ChatPeerSummary> {
         val map = mutableMapOf<String, ChatPeerSummary>()
         val db = readableDatabase

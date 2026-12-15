@@ -1,5 +1,11 @@
 # Changelog — PlayWithMy
 
+## v1.3 (2026-12-15)
+- **Rysowanie — linie proste i edytor wektorowy:** narzędzie linii prostych z punktu do punktu, ograniczenie kąta (`Dowolny`, `90°`, `45°`, `30°`), podgląd kąta na żywo oraz magnetyczne przyciąganie do punktów początkowych i końcowych istniejących linii (`Do punktów`) z widocznymi węzłami.
+- **Rysowanie — wielostronicowość i eksport:** obsługa wielu stron (`Nowa strona`, przełącznik `< 1 / N >`, synchronizacja stron P2P), czyszczenie bieżącej strony oraz eksport do **PNG** (bieżąca strona) i wektorowego **PDF** (wszystkie strony) z zapisem i udostępnianiem.
+- **Dostarczanie wiadomości P2P w tle:** automatyczne przejęcie wysyłki oczekujących wiadomości (`PENDING`) przez `OnlineSyncForegroundService` po zamknięciu aplikacji (nadal 100% P2P bez treści na serwerze) oraz automatyczne wyłączenie usługi po dostarczeniu.
+- **Poprawki stabilności i UX:** blokada wygaszacza ekranu przez `FLAG_KEEP_SCREEN_ON` w całej aplikacji, naprawiona dwukierunkowa widoczność zaznaczeń partnera w Sudoku, Wykreślankach i Words of Wonders, zachowanie rysunku i stanu gier przy obrocie ekranu oraz bezpieczne marginesy (`WindowInsets.safeDrawing`) dla wszystkich rotacji.
+
 ## v1.2 (2026-12-14)
 - **Nowa gra — Rysowanie (Tablica):** pisak, zakreślacz, gumka, 8 kolorów, suwak grubości, siatka, cofnij/ponów/wyczyść; działa offline oraz wspólnie na żywo po P2P.
 - **Nowa gra — Słowa ze Słów (Words of Wonders):** koło liter wykorzystujące słowniki PL i EN z `WordBank`, podpowiedzi, tasowanie, słowa bonusowe oraz tryb wspólny P2P (Co-op).

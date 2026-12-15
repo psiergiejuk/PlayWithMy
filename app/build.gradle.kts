@@ -5,7 +5,7 @@ plugins {
 }
 
 base {
-    archivesName.set("PlayWithMy-v1.2")
+    archivesName.set("PlayWithMy-v1.3")
 }
 
 android {
@@ -16,8 +16,8 @@ android {
         applicationId = "com.playwithmy.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "v1.2"
+        versionCode = 4
+        versionName = "v1.3"
     }
 
     buildTypes {
@@ -81,7 +81,10 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.junit4)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)

@@ -49,7 +49,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -61,7 +60,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fouronly.app.ui.theme.LocalFourPalette
@@ -93,12 +91,6 @@ fun GameScreen(
     onRequestHint: () -> Unit,
     onRestart: () -> Unit
 ) {
-    val view = LocalView.current
-    DisposableEffect(settings.keepScreenOn, state.isPaused, state.isGameOver) {
-        view.keepScreenOn = settings.keepScreenOn && !state.isPaused && !state.isGameOver
-        onDispose { view.keepScreenOn = false }
-    }
-
     val haptic = LocalHapticFeedback.current
     val palette = LocalFourPalette.current
 

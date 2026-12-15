@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,12 +38,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -265,7 +268,7 @@ fun OnlineFamilyScreen(
                             onToggleMic = ::toggleMic,
                             onToggleCamera = ::toggleCamera,
                             onDisconnect = { viewModel.disconnectP2p() },
-                            onLaunchGame = { game, mode -> viewModel.launchOnlineGame(game, mode) }
+                            onLaunchGame = { game, mode, diff -> viewModel.launchOnlineGame(game, mode, diff) }
                         )
                     }
 
@@ -794,8 +797,60 @@ private fun SharedP2pLobbySection(
     onToggleMic: () -> Unit,
     onToggleCamera: () -> Unit,
     onDisconnect: () -> Unit,
-    onLaunchGame: (PlayWithMyGame, OnlinePlayMode) -> Unit
+    onLaunchGame: (PlayWithMyGame, OnlinePlayMode, OnlineDifficulty) -> Unit
 ) {
+    var selectedDifficulty by rememberSaveable { mutableStateOf(OnlineDifficulty.MEDIUM) }
+    var pendingLaunch by remember { mutableStateOf<Pair<PlayWithMyGame, OnlinePlayMode>?>(null) }
+
+    fun requestLaunch(game: PlayWithMyGame, mode: OnlinePlayMode) {
+        val needsDifficulty = game != PlayWithMyGame.DRAW && mode != OnlinePlayMode.VS_FRIEND
+        if (needsDifficulty) {
+            pendingLaunch = game to mode
+        } else {
+            onLaunchGame(game, mode, selectedDifficulty)
+        }
+    }
+
+    pendingLaunch?.let { (game, mode) ->
+        AlertDialog(
+            onDismissRequest = { pendingLaunch = null },
+            title = {
+                Text(
+                    text = if (isPl) "Wybierz poziom trudności" else "Choose difficulty",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (diff in OnlineDifficulty.entries) {
+                        val label = when (diff) {
+                            OnlineDifficulty.EASY -> if (isPl) "Łatwy" else "Easy"
+                            OnlineDifficulty.MEDIUM -> if (isPl) "Średni" else "Medium"
+                            OnlineDifficulty.HARD -> if (isPl) "Trudny" else "Hard"
+                            OnlineDifficulty.EXPERT -> if (isPl) "Ekspert" else "Expert"
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                selectedDifficulty = diff
+                                pendingLaunch = null
+                                onLaunchGame(game, mode, diff)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(label, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                OutlinedButton(onClick = { pendingLaunch = null }) {
+                    Text(if (isPl) "Anuluj" else "Cancel")
+                }
+            }
+        )
+    }
     // Connected P2P banner + Mic / Camera / Disconnect controls
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -851,6 +906,33 @@ private fun SharedP2pLobbySection(
     }
 
     Text(
+        text = if (isPl) "Poziom trudności:" else "Difficulty level:",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        for (diff in OnlineDifficulty.entries) {
+            val label = when (diff) {
+                OnlineDifficulty.EASY -> if (isPl) "Łatwy" else "Easy"
+                OnlineDifficulty.MEDIUM -> if (isPl) "Średni" else "Medium"
+                OnlineDifficulty.HARD -> if (isPl) "Trudny" else "Hard"
+                OnlineDifficulty.EXPERT -> if (isPl) "Ekspert" else "Expert"
+            }
+            FilterChip(
+                selected = selectedDifficulty == diff,
+                onClick = { selectedDifficulty = diff },
+                label = { Text(label, maxLines = 1) }
+            )
+        }
+    }
+
+    Text(
         text = if (isPl) "Wybierzcie wspólnie grę i tryb:" else "Pick a game & mode together:",
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold
@@ -866,14 +948,14 @@ private fun SharedP2pLobbySection(
                 title = "Sudoku",
                 iconRes = R.drawable.ic_game_sudoku,
                 primaryLabel = if (isPl) "Wspólnie" else "Co-op",
-                onPrimary = { onLaunchGame(PlayWithMyGame.SUDOKU, OnlinePlayMode.COOP) },
+                onPrimary = { requestLaunch(PlayWithMyGame.SUDOKU, OnlinePlayMode.COOP) },
                 modifier = Modifier.weight(1f)
             )
             OnlineGameTileCard(
                 title = if (isPl) "Wykreślanki" else "Word Search",
                 iconRes = R.drawable.ic_game_words,
                 primaryLabel = if (isPl) "Wspólnie" else "Co-op",
-                onPrimary = { onLaunchGame(PlayWithMyGame.WORDS, OnlinePlayMode.COOP) },
+                onPrimary = { requestLaunch(PlayWithMyGame.WORDS, OnlinePlayMode.COOP) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -885,18 +967,18 @@ private fun SharedP2pLobbySection(
                 title = if (isPl) "Czwórki" else "Connect Four",
                 iconRes = R.drawable.ic_game_four,
                 primaryLabel = "1 vs 1",
-                onPrimary = { onLaunchGame(PlayWithMyGame.FOUR, OnlinePlayMode.VS_FRIEND) },
+                onPrimary = { requestLaunch(PlayWithMyGame.FOUR, OnlinePlayMode.VS_FRIEND) },
                 secondaryLabel = if (isPl) "Razem vs CPU" else "Team vs CPU",
-                onSecondary = { onLaunchGame(PlayWithMyGame.FOUR, OnlinePlayMode.USERS_VS_CPU) },
+                onSecondary = { requestLaunch(PlayWithMyGame.FOUR, OnlinePlayMode.USERS_VS_CPU) },
                 modifier = Modifier.weight(1f)
             )
             OnlineGameTileCard(
                 title = if (isPl) "Warcaby" else "Checkers",
                 iconRes = R.drawable.ic_game_checkers,
                 primaryLabel = "1 vs 1",
-                onPrimary = { onLaunchGame(PlayWithMyGame.CHECKERS, OnlinePlayMode.VS_FRIEND) },
+                onPrimary = { requestLaunch(PlayWithMyGame.CHECKERS, OnlinePlayMode.VS_FRIEND) },
                 secondaryLabel = if (isPl) "Razem vs CPU" else "Team vs CPU",
-                onSecondary = { onLaunchGame(PlayWithMyGame.CHECKERS, OnlinePlayMode.USERS_VS_CPU) },
+                onSecondary = { requestLaunch(PlayWithMyGame.CHECKERS, OnlinePlayMode.USERS_VS_CPU) },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -908,14 +990,14 @@ private fun SharedP2pLobbySection(
                 title = if (isPl) "Rysowanie" else "Drawing",
                 iconRes = R.drawable.ic_game_draw,
                 primaryLabel = if (isPl) "Wspólna tablica" else "Shared board",
-                onPrimary = { onLaunchGame(PlayWithMyGame.DRAW, OnlinePlayMode.COOP) },
+                onPrimary = { requestLaunch(PlayWithMyGame.DRAW, OnlinePlayMode.COOP) },
                 modifier = Modifier.weight(1f)
             )
             OnlineGameTileCard(
                 title = if (isPl) "Słowa ze Słów" else "Words of Wonders",
                 iconRes = R.drawable.ic_game_wow,
                 primaryLabel = if (isPl) "Wspólnie" else "Co-op",
-                onPrimary = { onLaunchGame(PlayWithMyGame.WOW, OnlinePlayMode.COOP) },
+                onPrimary = { requestLaunch(PlayWithMyGame.WOW, OnlinePlayMode.COOP) },
                 modifier = Modifier.weight(1f)
             )
         }

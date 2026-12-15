@@ -2,10 +2,25 @@ package com.wordsonly.core
 
 import kotlin.random.Random
 
+data class WowPlacement(
+    val word: String,
+    val row: Int,
+    val col: Int,
+    val horizontal: Boolean
+) {
+    fun cells(): List<Pair<Int, Int>> = List(word.length) { i ->
+        if (horizontal) row to (col + i) else (row + i) to col
+    }
+}
+
 data class WowLevel(
     val language: Language,
+    val difficulty: Difficulty = Difficulty.MEDIUM,
     val wheelLetters: List<Char>,
     val targetWords: List<String>,
+    val placements: List<WowPlacement>,
+    val gridRows: Int,
+    val gridCols: Int,
     val bonusDictionary: Set<String>
 )
 
@@ -21,7 +36,7 @@ data class WowState(
     val wheelOrder: List<Char> = level.wheelLetters,
     val foundWords: Set<String> = emptySet(),
     val bonusWords: Set<String> = emptySet(),
-    val revealedCells: Map<String, Set<Int>> = emptyMap(), // word -> set of revealed char indices
+    val revealedCells: Set<Pair<Int, Int>> = emptySet(),
     val hintsUsed: Int = 0
 ) {
     val isCompleted: Boolean get() = foundWords.size >= level.targetWords.size
@@ -29,7 +44,23 @@ data class WowState(
 
 class WordsOfWondersGenerator(private val random: Random = Random.Default) {
 
-    fun generate(language: Language, maxWheelSize: Int = 7, targetWordCount: Int = 5): WowLevel {
+    fun generate(
+        language: Language,
+        difficulty: Difficulty = Difficulty.MEDIUM
+    ): WowLevel {
+        val maxWheelSize = when (difficulty) {
+            Difficulty.EASY -> 6
+            Difficulty.MEDIUM -> 7
+            Difficulty.HARD -> 7
+            Difficulty.EXPERT -> 8
+        }
+        val targetWordCount = when (difficulty) {
+            Difficulty.EASY -> 4
+            Difficulty.MEDIUM -> 5
+            Difficulty.HARD -> 6
+            Difficulty.EXPERT -> 7
+        }
+
         val allWords = WordBank.getWords(language, WordCategory.RANDOM)
             .map { it.uppercase() }
             .filter { it.length in 3..maxWheelSize }
@@ -37,10 +68,11 @@ class WordsOfWondersGenerator(private val random: Random = Random.Default) {
 
         var bestWheel: List<Char> = emptyList()
         var bestTargets: List<String> = emptyList()
+        var bestLayout: Triple<List<WowPlacement>, Int, Int>? = null
 
-        // Try multiple random seeds from WordBank to pick a rich set of target words sharing <= maxWheelSize letters
-        repeat(40) {
-            val seedWord = allWords.filter { it.length in 4..6 }.random(random)
+        repeat(45) {
+            val seedPool = allWords.filter { it.length in 4..minOf(6, maxWheelSize) }.ifEmpty { allWords }
+            val seedWord = seedPool.random(random)
             val multiset = charCounts(seedWord).toMutableMap()
             val chosen = mutableListOf(seedWord)
 
@@ -48,8 +80,7 @@ class WordsOfWondersGenerator(private val random: Random = Random.Default) {
             for (candidate in candidates) {
                 if (candidate in chosen) continue
                 val needed = unionCounts(multiset, charCounts(candidate))
-                val totalLetters = needed.values.sum()
-                if (totalLetters <= maxWheelSize) {
+                if (needed.values.sum() <= maxWheelSize) {
                     multiset.clear()
                     multiset.putAll(needed)
                     chosen.add(candidate)
@@ -58,12 +89,16 @@ class WordsOfWondersGenerator(private val random: Random = Random.Default) {
             }
 
             if (chosen.size > bestTargets.size) {
-                bestTargets = chosen.sortedWith(compareBy<String> { it.length }.thenBy { it })
+                val sorted = chosen.sortedByDescending { it.length }
+                val layout = buildCrosswordLayout(sorted)
+                bestTargets = layout.first.map { it.word }
                 bestWheel = expandCounts(multiset).shuffled(random)
+                bestLayout = layout
             }
             if (bestTargets.size >= targetWordCount) return@repeat
         }
 
+        val (placements, rows, cols) = bestLayout ?: buildCrosswordLayout(bestTargets)
         val finalWheelCounts = charCounts(bestWheel.joinToString(""))
         val targetSet = bestTargets.toSet()
         val bonusWords = allWords.filter { w ->
@@ -72,10 +107,117 @@ class WordsOfWondersGenerator(private val random: Random = Random.Default) {
 
         return WowLevel(
             language = language,
+            difficulty = difficulty,
             wheelLetters = bestWheel,
             targetWords = bestTargets,
+            placements = placements,
+            gridRows = rows,
+            gridCols = cols,
             bonusDictionary = bonusWords
         )
+    }
+
+    private fun buildCrosswordLayout(words: List<String>): Triple<List<WowPlacement>, Int, Int> {
+        if (words.isEmpty()) return Triple(emptyList(), 1, 1)
+
+        val grid = mutableMapOf<Pair<Int, Int>, Char>()
+        val placements = mutableListOf<WowPlacement>()
+
+        // Place longest word horizontally at (0, 0)
+        val first = words.first()
+        placements.add(WowPlacement(first, 0, 0, horizontal = true))
+        first.forEachIndexed { idx, ch -> grid[0 to idx] = ch }
+
+        val unplaced = mutableListOf<String>()
+
+        for (word in words.drop(1)) {
+            val placed = tryPlaceIntersecting(word, grid, placements)
+            if (!placed) {
+                unplaced.add(word)
+            }
+        }
+
+        // Any word that couldn't intersect cleanly is placed in a clean horizontal row below with 1-row gap
+        if (unplaced.isNotEmpty()) {
+            var nextRow = (grid.keys.maxOfOrNull { it.first } ?: 0) + 2
+            val minCol = grid.keys.minOfOrNull { it.second } ?: 0
+            for (word in unplaced) {
+                placements.add(WowPlacement(word, nextRow, minCol, horizontal = true))
+                word.forEachIndexed { idx, ch -> grid[nextRow to (minCol + idx)] = ch }
+                nextRow += 2
+            }
+        }
+
+        // Normalize coordinates so minRow = 0, minCol = 0
+        val minR = grid.keys.minOf { it.first }
+        val maxR = grid.keys.maxOf { it.first }
+        val minC = grid.keys.minOf { it.second }
+        val maxC = grid.keys.maxOf { it.second }
+
+        val normalized = placements.map { p ->
+            p.copy(row = p.row - minR, col = p.col - minC)
+        }
+        return Triple(normalized, maxR - minR + 1, maxC - minC + 1)
+    }
+
+    private fun tryPlaceIntersecting(
+        word: String,
+        grid: MutableMap<Pair<Int, Int>, Char>,
+        placements: MutableList<WowPlacement>
+    ): Boolean {
+        for (existing in placements) {
+            val newHoriz = !existing.horizontal
+            for (ei in existing.word.indices) {
+                val existingChar = existing.word[ei]
+                val er = if (existing.horizontal) existing.row else existing.row + ei
+                val ec = if (existing.horizontal) existing.col + ei else existing.col
+
+                for (wi in word.indices) {
+                    if (word[wi] != existingChar) continue
+                    val startR = if (newHoriz) er else er - wi
+                    val startC = if (newHoriz) ec - wi else ec
+
+                    if (canPlaceAt(word, startR, startC, newHoriz, grid)) {
+                        placements.add(WowPlacement(word, startR, startC, newHoriz))
+                        word.forEachIndexed { idx, ch ->
+                            val r = if (newHoriz) startR else startR + idx
+                            val c = if (newHoriz) startC + idx else startC
+                            grid[r to c] = ch
+                        }
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun canPlaceAt(
+        word: String,
+        startR: Int,
+        startC: Int,
+        horizontal: Boolean,
+        grid: Map<Pair<Int, Int>, Char>
+    ): Boolean {
+        // Cell directly before start and after end must be empty
+        val before = if (horizontal) startR to (startC - 1) else (startR - 1) to startC
+        val after = if (horizontal) startR to (startC + word.length) else (startR + word.length) to startC
+        if (before in grid || after in grid) return false
+
+        for (i in word.indices) {
+            val r = if (horizontal) startR else startR + i
+            val c = if (horizontal) startC + i else startC
+            val existing = grid[r to c]
+            if (existing != null) {
+                if (existing != word[i]) return false
+            } else {
+                // Non-intersecting cells must not touch parallel adjacent letters
+                val side1 = if (horizontal) (r - 1) to c else r to (c - 1)
+                val side2 = if (horizontal) (r + 1) to c else r to (c + 1)
+                if (side1 in grid || side2 in grid) return false
+            }
+        }
+        return true
     }
 
     companion object {
@@ -123,7 +265,12 @@ class WordsOfWondersController(
 
         if (word in state.level.targetWords) {
             if (word in state.foundWords) return WowSubmitOutcome.ALREADY_FOUND
-            state = state.copy(foundWords = state.foundWords + word)
+            val placement = state.level.placements.firstOrNull { it.word == word }
+            val addedCells = placement?.cells()?.toSet().orEmpty()
+            state = state.copy(
+                foundWords = state.foundWords + word,
+                revealedCells = state.revealedCells + addedCells
+            )
             return WowSubmitOutcome.FOUND
         }
 
@@ -141,28 +288,24 @@ class WordsOfWondersController(
         state = state.copy(wheelOrder = shuffled)
     }
 
-    fun revealHint(): Pair<String, Int>? {
-        val remaining = state.level.targetWords.filterNot { it in state.foundWords }
+    fun revealHint(): Pair<Int, Int>? {
+        val remaining = state.level.placements.filterNot { it.word in state.foundWords }
         if (remaining.isEmpty()) return null
 
-        for (word in remaining) {
-            val already = state.revealedCells[word].orEmpty()
-            val hiddenIndices = word.indices.filterNot { it in already }
-            if (hiddenIndices.isNotEmpty()) {
-                val revealIdx = hiddenIndices.first()
-                val updatedSet = already + revealIdx
-                val updatedMap = state.revealedCells + (word to updatedSet)
-                val autoFound = if (updatedSet.size >= word.length) {
-                    state.foundWords + word
-                } else {
-                    state.foundWords
-                }
+        for (placement in remaining) {
+            val hidden = placement.cells().filterNot { it in state.revealedCells }
+            if (hidden.isNotEmpty()) {
+                val cellToReveal = hidden.first()
+                val nextRevealed = state.revealedCells + cellToReveal
+                val nextFound = state.foundWords + state.level.placements
+                    .filter { p -> p.cells().all { it in nextRevealed } }
+                    .map { it.word }
                 state = state.copy(
-                    revealedCells = updatedMap,
-                    foundWords = autoFound,
+                    revealedCells = nextRevealed,
+                    foundWords = nextFound,
                     hintsUsed = state.hintsUsed + 1
                 )
-                return word to revealIdx
+                return cellToReveal
             }
         }
         return null

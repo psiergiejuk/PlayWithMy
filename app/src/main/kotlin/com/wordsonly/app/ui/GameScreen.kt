@@ -46,10 +46,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +59,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -101,12 +100,6 @@ fun GameScreen(
     remoteDragSelection: Pair<GridPos, GridPos>? = null,
     onActiveSelectionChanged: ((GridPos?, GridPos?) -> Unit)? = null
 ) {
-    val view = LocalView.current
-    DisposableEffect(settings.keepScreenOn, state.isPaused, state.isCompleted) {
-        view.keepScreenOn = settings.keepScreenOn && !state.isPaused && !state.isCompleted
-        onDispose { view.keepScreenOn = false }
-    }
-
     val haptic = LocalHapticFeedback.current
     var activeSelectionWord by remember(state.board) { mutableStateOf("") }
 
@@ -439,6 +432,9 @@ private fun WordSearchGrid(
 
     var dragStart by remember(board) { mutableStateOf<GridPos?>(null) }
     var dragEnd by remember(board) { mutableStateOf<GridPos?>(null) }
+    val latestOnActiveWord by rememberUpdatedState(onActiveWordChanged)
+    val latestOnSelectionChanged by rememberUpdatedState(onActiveSelectionChanged)
+    val latestOnSelectionFinished by rememberUpdatedState(onSelectionFinished)
 
     Surface(
         modifier = modifier
@@ -493,10 +489,11 @@ private fun WordSearchGrid(
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val startCell = offsetToCell(down.position)
+                            var currentEnd = startCell
                             dragStart = startCell
                             dragEnd = startCell
-                            onActiveWordChanged(board.charAt(startCell).toString())
-                            onActiveSelectionChanged?.invoke(startCell, startCell)
+                            latestOnActiveWord(board.charAt(startCell).toString())
+                            latestOnSelectionChanged?.invoke(startCell, startCell)
 
                             var finished = false
                             while (true) {
@@ -509,7 +506,8 @@ private fun WordSearchGrid(
                                 if (change.position != change.previousPosition) {
                                     change.consume()
                                     val snapped = snapToStraightLine(startCell, change.position)
-                                    if (snapped != dragEnd) {
+                                    if (snapped != currentEnd) {
+                                        currentEnd = snapped
                                         dragEnd = snapped
                                         val path = WordSearchValidator.computeLine(startCell, snapped, size)
                                         val preview = if (path != null) {
@@ -517,21 +515,19 @@ private fun WordSearchGrid(
                                         } else {
                                             ""
                                         }
-                                        onActiveWordChanged(preview)
-                                        onActiveSelectionChanged?.invoke(startCell, snapped)
+                                        latestOnActiveWord(preview)
+                                        latestOnSelectionChanged?.invoke(startCell, snapped)
                                     }
                                 }
                             }
 
-                            val start = dragStart
-                            val end = dragEnd
                             dragStart = null
                             dragEnd = null
-                            onActiveSelectionChanged?.invoke(null, null)
-                            if (finished && start != null && end != null) {
-                                onSelectionFinished(start, end)
+                            latestOnSelectionChanged?.invoke(null, null)
+                            if (finished) {
+                                latestOnSelectionFinished(startCell, currentEnd)
                             } else {
-                                onActiveWordChanged("")
+                                latestOnActiveWord("")
                             }
                         }
                     }

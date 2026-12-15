@@ -301,6 +301,8 @@ fun OnlineChatScreen(
                     items(messages, key = { it.id }) { msg ->
                         ChatBubbleItem(
                             msg = msg,
+                            friendName = friend.displayName,
+                            friendAvatarPath = avatarPath,
                             isPl = isPl,
                             onOpenFile = { path, mime ->
                                 openLocalChatFile(context, path, mime)
@@ -359,37 +361,60 @@ fun OnlineChatScreen(
 @Composable
 private fun ChatBubbleItem(
     msg: ChatMessageEntity,
+    friendName: String,
+    friendAvatarPath: String?,
     isPl: Boolean,
     onOpenFile: (String, String) -> Unit
 ) {
     val isOut = msg.direction == ChatDirection.OUT
     val bubbleColor = if (isOut) {
-        MaterialTheme.colorScheme.primaryContainer
+        MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.surfaceVariant
+        MaterialTheme.colorScheme.secondaryContainer
     }
     val textColor = if (isOut) {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        MaterialTheme.colorScheme.onPrimary
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    val bubbleBorder = if (isOut) {
+        null
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
     }
     val timeStr = remember(msg.timestamp) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isOut) Arrangement.End else Arrangement.Start
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (isOut) 52.dp else 2.dp,
+                end = if (isOut) 2.dp else 52.dp
+            ),
+        horizontalArrangement = if (isOut) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom
     ) {
+        if (!isOut) {
+            UserAvatar(
+                displayName = friendName,
+                avatarPath = friendAvatarPath,
+                size = 26.dp
+            )
+            Spacer(Modifier.width(6.dp))
+        }
         Surface(
             shape = RoundedCornerShape(
-                topStart = 16.dp,
-                topEnd = 16.dp,
-                bottomStart = if (isOut) 16.dp else 4.dp,
-                bottomEnd = if (isOut) 4.dp else 16.dp
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (isOut) 18.dp else 4.dp,
+                bottomEnd = if (isOut) 4.dp else 18.dp
             ),
             color = bubbleColor,
-            modifier = Modifier.widthIn(max = 290.dp)
+            border = bubbleBorder,
+            shadowElevation = if (isOut) 2.dp else 1.dp,
+            modifier = Modifier.widthIn(max = 280.dp)
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -515,9 +540,9 @@ private fun ChatBubbleItem(
                             contentDescription = null,
                             modifier = Modifier.size(14.dp),
                             tint = if (msg.status == ChatDeliveryStatus.DELIVERED) {
-                                Color(0xFF16A34A)
+                                Color(0xFFBBF7D0)
                             } else {
-                                textColor.copy(alpha = 0.65f)
+                                textColor.copy(alpha = 0.7f)
                             }
                         )
                     }

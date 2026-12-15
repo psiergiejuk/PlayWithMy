@@ -49,6 +49,8 @@ class OnlineRepository(private val context: Context) {
 
     suspend fun getProfileOnce(): OnlineProfile = profileFlow.first()
 
+    suspend fun getActiveBgSyncOnce(): Boolean = activeBgSyncFlow.first()
+
     suspend fun saveProfile(profile: OnlineProfile) {
         context.onlineDataStore.edit { prefs ->
             prefs[Keys.USER_ID] = profile.userId

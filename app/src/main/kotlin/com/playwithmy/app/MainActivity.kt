@@ -1,9 +1,11 @@
 package com.playwithmy.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +14,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,8 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -65,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         handleLaunchIntent(intent)
         setContent {
@@ -74,6 +85,11 @@ class MainActivity : ComponentActivity() {
                 onConsumePendingChatPeer = { pendingChatPeerId = null }
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -117,7 +133,9 @@ private fun PlayWithMyApp(
     val activeOnlineGame by onlineViewModel.activeOnlineGame.collectAsStateWithLifecycle()
 
     var destination by rememberSaveable { mutableStateOf(HubDestination.HUB) }
+    var showExitConfirm by remember { mutableStateOf(false) }
     val strings = hubStringsFor(hubSettings.language)
+    val isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL
 
     LaunchedEffect(openOnlineLobbyTrigger, pendingChatPeerId) {
         if (openOnlineLobbyTrigger > 0) {
@@ -166,6 +184,38 @@ private fun PlayWithMyApp(
 
     BackHandler(enabled = destination == HubDestination.ONLINE_LOBBY || destination == HubDestination.SETTINGS) {
         destination = HubDestination.HUB
+    }
+
+    BackHandler(enabled = destination == HubDestination.HUB && activeOnlineGame == null) {
+        showExitConfirm = true
+    }
+
+    if (showExitConfirm) {
+        PlayWithMyTheme(hubSettings.theme) {
+            AlertDialog(
+                onDismissRequest = { showExitConfirm = false },
+                title = { Text(if (isPl) "Wyjść z aplikacji?" else "Exit PlayWithMy?") },
+                text = {
+                    Text(
+                        if (isPl) "Czy na pewno chcesz zamknąć PlayWithMy?"
+                        else "Are you sure you want to close PlayWithMy?"
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        showExitConfirm = false
+                        (context as? Activity)?.finish()
+                    }) {
+                        Text(if (isPl) "Tak, wyjdź" else "Yes, exit")
+                    }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = { showExitConfirm = false }) {
+                        Text(if (isPl) "Anuluj" else "Cancel")
+                    }
+                }
+            )
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -250,7 +300,7 @@ private fun PlayWithMyApp(
             }
         }
 
-        // Persistent draggable P2P Video/Audio PiP overlay whenever connected!
+        // Fixed compact P2P Video/Audio PiP overlay in top-right corner whenever connected
         if (p2pState == P2pConnectionState.CONNECTED) {
             PlayWithMyTheme(hubSettings.theme) {
                 VideoPipOverlay(
@@ -263,7 +313,11 @@ private fun PlayWithMyApp(
                     cameraEnabled = cameraEnabled,
                     onToggleMic = ::toggleMic,
                     onToggleCamera = ::toggleCamera,
-                    onDisconnect = { onlineViewModel.disconnectP2p() }
+                    onDisconnect = { onlineViewModel.disconnectP2p() },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 8.dp, end = 8.dp)
                 )
             }
         }

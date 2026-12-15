@@ -466,19 +466,36 @@ fun CheckersGameHost(
 fun DrawingGameHost(
     isPl: Boolean,
     hubTheme: com.playwithmy.app.data.HubTheme,
-    onExitToHub: () -> Unit
+    onExitToHub: () -> Unit,
+    drawingViewModel: com.drawonly.app.ui.DrawingViewModel = viewModel()
 ) {
     BackHandler(onBack = onExitToHub)
 
-    val controller = androidx.compose.runtime.remember { com.drawonly.app.ui.DrawingBoardController() }
+    val controller = drawingViewModel.controller
     var strokes by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf<List<com.drawonly.app.ui.DrawStroke>>(emptyList())
+        androidx.compose.runtime.mutableStateOf(controller.strokes)
     }
-    var canUndo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    var canRedo by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var allPagesStrokes by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(controller.allPagesStrokes)
+    }
+    var currentPageIndex by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableIntStateOf(controller.currentPageIndex)
+    }
+    var pageCount by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableIntStateOf(controller.pageCount)
+    }
+    var canUndo by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(controller.canUndo)
+    }
+    var canRedo by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(controller.canRedo)
+    }
 
     fun syncState() {
         strokes = controller.strokes
+        allPagesStrokes = controller.allPagesStrokes
+        currentPageIndex = controller.currentPageIndex
+        pageCount = controller.pageCount
         canUndo = controller.canUndo
         canRedo = controller.canRedo
     }
@@ -489,6 +506,9 @@ fun DrawingGameHost(
             strokes = strokes,
             canUndo = canUndo,
             canRedo = canRedo,
+            currentPageIndex = currentPageIndex,
+            pageCount = pageCount,
+            allPagesStrokes = allPagesStrokes,
             isOnlineCoop = false,
             onBack = onExitToHub,
             onCommitStroke = { stroke ->
@@ -506,6 +526,16 @@ fun DrawingGameHost(
             onClear = {
                 controller.clear()
                 syncState()
+            },
+            onNewPage = {
+                controller.addNewPage()
+                syncState()
+            },
+            onPreviousPage = {
+                if (controller.previousPage()) syncState()
+            },
+            onNextPage = {
+                if (controller.nextPage()) syncState()
             }
         )
     }
@@ -520,11 +550,14 @@ fun WowGameHost(
     BackHandler(onBack = onExitToHub)
 
     val lang = if (isPl) com.wordsonly.core.Language.PL else com.wordsonly.core.Language.EN
+    var difficulty by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(com.wordsonly.core.Difficulty.MEDIUM)
+    }
     var seed by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableLongStateOf(kotlin.random.Random.nextLong())
     }
-    val controller = androidx.compose.runtime.remember(seed, lang) {
-        val level = com.wordsonly.core.WordsOfWondersGenerator(kotlin.random.Random(seed)).generate(lang)
+    val controller = androidx.compose.runtime.remember(seed, lang, difficulty) {
+        val level = com.wordsonly.core.WordsOfWondersGenerator(kotlin.random.Random(seed)).generate(lang, difficulty)
         com.wordsonly.core.WordsOfWondersController(level)
     }
     var state by androidx.compose.runtime.remember(controller) {
@@ -540,6 +573,10 @@ fun WowGameHost(
                 val res = controller.submitWord(word)
                 state = controller.state
                 res
+            },
+            onSelectDifficulty = { newDiff ->
+                difficulty = newDiff
+                seed = kotlin.random.Random.nextLong()
             },
             onShuffle = {
                 controller.shuffleWheel()

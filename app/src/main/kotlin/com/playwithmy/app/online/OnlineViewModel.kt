@@ -34,10 +34,18 @@ enum class OnlinePlayMode {
     USERS_VS_CPU
 }
 
+enum class OnlineDifficulty {
+    EASY,
+    MEDIUM,
+    HARD,
+    EXPERT
+}
+
 data class ActiveOnlineGame(
     val game: PlayWithMyGame,
     val mode: OnlinePlayMode,
-    val isHost: Boolean
+    val isHost: Boolean,
+    val difficulty: OnlineDifficulty = OnlineDifficulty.MEDIUM
 )
 
 class OnlineViewModel(application: Application) : AndroidViewModel(application) {
@@ -114,13 +122,17 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         api = api,
         db = localDb,
         onIncomingMessage = { entity -> handleIncomingChatEntity(entity) },
-        onMessageDelivered = { peerId, _ -> refreshChatState(peerId) }
+        onMessageDelivered = { peerId, _ ->
+            refreshChatState(peerId)
+            BackgroundSyncCoordinator.onPendingQueueChanged(getApplication())
+        }
     )
 
     private var userSocket: WebSocket? = null
     private var countdownJob: Job? = null
 
     init {
+        BackgroundSyncCoordinator.setViewModelActive(application.applicationContext, true)
         InviteNotificationHelper.ensureChannel(application.applicationContext)
         viewModelScope.launch(Dispatchers.IO) {
             _chatSummaries.value = localDb.getChatSummaries()
@@ -131,6 +143,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     openUserSocketIfNeeded(current.authToken)
                     loadCachedAvatar(current.userId)
                     BackgroundSyncCoordinator.ensureDefaultWorkScheduled(getApplication())
+                    if (localDb.getTotalPendingOutgoingCount() > 0) {
+                        BackgroundSyncCoordinator.ensurePendingDeliveryService(getApplication())
+                    }
                 }
             }
         }
@@ -279,13 +294,23 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun launchOnlineGame(game: PlayWithMyGame, mode: OnlinePlayMode) {
+    fun launchOnlineGame(
+        game: PlayWithMyGame,
+        mode: OnlinePlayMode,
+        difficulty: OnlineDifficulty = OnlineDifficulty.MEDIUM
+    ) {
         val msg = JSONObject()
             .put("type", "launch_game")
             .put("game", game.name)
             .put("mode", mode.name)
+            .put("difficulty", difficulty.name)
         p2pManager.sendJson(msg)
-        _activeOnlineGame.value = ActiveOnlineGame(game = game, mode = mode, isHost = _isHost.value)
+        _activeOnlineGame.value = ActiveOnlineGame(
+            game = game,
+            mode = mode,
+            isHost = _isHost.value,
+            difficulty = difficulty
+        )
     }
 
     fun returnToSharedLobby(notifyPeer: Boolean = true) {
@@ -392,7 +417,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             "launch_game" -> {
                 val game = runCatching { PlayWithMyGame.valueOf(json.getString("game")) }.getOrNull() ?: return
                 val mode = runCatching { OnlinePlayMode.valueOf(json.getString("mode")) }.getOrNull() ?: return
-                _activeOnlineGame.value = ActiveOnlineGame(game = game, mode = mode, isHost = _isHost.value)
+                val diff = runCatching {
+                    OnlineDifficulty.valueOf(json.optString("difficulty", "MEDIUM"))
+                }.getOrDefault(OnlineDifficulty.MEDIUM)
+                _activeOnlineGame.value = ActiveOnlineGame(
+                    game = game,
+                    mode = mode,
+                    isHost = _isHost.value,
+                    difficulty = diff
+                )
             }
             "return_lobby" -> {
                 _activeOnlineGame.value = null
@@ -513,6 +546,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 val pendingCount = localDb.getPendingOutgoing(peerId).size
                 runCatching { api.notifyPendingChat(current.authToken, peerId, pendingCount) }
+                BackgroundSyncCoordinator.ensurePendingDeliveryService(getApplication())
                 triggerP2pChatSync(current.authToken, current.userId, peerId)
             }
         }
@@ -688,5 +722,6 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         userSocket = null
         chatSyncManager.release()
         p2pManager.release()
+        BackgroundSyncCoordinator.setViewModelActive(getApplication(), false)
     }
 }
