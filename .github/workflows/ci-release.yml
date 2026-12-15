@@ -79,7 +79,7 @@ jobs:
 
       - name: Run server tests
         working-directory: server
-        run: pytest -v
+        run: python -m pytest -v
 
   release:
     name: Generate Changelog & Publish GitHub Release
