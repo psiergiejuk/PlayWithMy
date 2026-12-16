@@ -47,6 +47,7 @@ class P2pChatSyncManager(
     private var signalSocket: WebSocket? = null
     private var currentPeerId: String? = null
     private var currentRoomId: String? = null
+    private var connectStartedAtMs: Long = 0L
     private var isHost: Boolean = false
     private val pendingIce = mutableListOf<IceCandidate>()
     private val iceLock = Any()
@@ -69,15 +70,17 @@ class P2pChatSyncManager(
 
     private val incomingFiles = mutableMapOf<String, IncomingFileBuffer>()
 
-    private fun ensureFactory(): PeerConnectionFactory {
+    private fun ensureFactory(): PeerConnectionFactory? {
         factory?.let { return it }
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .createInitializationOptions()
-        )
-        val created = PeerConnectionFactory.builder().createPeerConnectionFactory()
-        factory = created
-        return created
+        return runCatching {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .createInitializationOptions()
+            )
+            PeerConnectionFactory.builder().createPeerConnectionFactory().also { factory = it }
+        }.onFailure { err ->
+            Log.w(TAG, "WebRTC init unavailable: ${err.message}")
+        }.getOrNull()
     }
 
     @Synchronized
@@ -92,16 +95,18 @@ class P2pChatSyncManager(
             flushPendingOutgoing(peer)
             return
         }
-        if (currentPeerId == peer && signalSocket != null) {
+        val elapsedSinceStart = System.currentTimeMillis() - connectStartedAtMs
+        if (currentPeerId == peer && signalSocket != null && elapsedSinceStart < CONNECT_TIMEOUT_MS) {
             return
         }
 
         disconnect()
         currentPeerId = peer
         currentRoomId = roomId
+        connectStartedAtMs = System.currentTimeMillis()
         isHost = myUserId.uppercase() < peer
 
-        val pcFactory = ensureFactory()
+        val pcFactory = ensureFactory() ?: return
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
@@ -403,8 +408,10 @@ class P2pChatSyncManager(
                 val entry = incomingFiles[id] ?: return
                 val b64 = json.optString("data")
                 if (b64.isNotEmpty()) {
-                    val bytes = Base64.decode(b64, Base64.NO_WRAP)
-                    runCatching { entry.out.write(bytes) }
+                    runCatching {
+                        val bytes = Base64.decode(b64, Base64.NO_WRAP)
+                        entry.out.write(bytes)
+                    }
                 }
             }
             "chat_file_end" -> {
@@ -458,6 +465,7 @@ class P2pChatSyncManager(
         synchronized(iceLock) { pendingIce.clear() }
         currentPeerId = null
         currentRoomId = null
+        connectStartedAtMs = 0L
         _connectedPeerId.value = null
     }
 
@@ -478,5 +486,6 @@ class P2pChatSyncManager(
         private const val TAG = "P2pChatSyncManager"
         private const val CHUNK_SIZE_BYTES = 12 * 1024
         private const val MAX_BUFFERED_BYTES = 512 * 1024L
+        private const val CONNECT_TIMEOUT_MS = 20_000L
     }
 }

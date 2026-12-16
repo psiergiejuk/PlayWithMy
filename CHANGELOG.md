@@ -1,8 +1,16 @@
 # Changelog — PlayWithMy
 
-## v1.5.1 (2026-12-16)
+## v1.6 (2026-12-16)
 - **Stały podpis Release APK na GitHub Actions:** każde wydanie z GitHub Releases jest teraz podpisywane tym samym stałym kluczem (`release`), dzięki czemu przyszłe aktualizacje instalują się płynnie bez odinstalowywania aplikacji i bez utraty danych/czatów/profilu.
 - **Mniejszy rozmiar APK (`assembleRelease` + R8):** dodane reguły ProGuard/R8 dla WebRTC i OkHttp — lżejszy i szybszy pakiet instalacyjny.
+- **Odporność ścieżek krytycznych P2P, sieci i sesji:**
+  - Automatyczny heartbeat (`ping` co 25 s) + auto-reconnect `/ws/user` z backoffem + natychmiastowy reconnect przy powrocie internetu (`ConnectivityManager.NetworkCallback`).
+  - Timeouty łączenia P2P (25 s dla gry, 20 s dla czatu), obsługa `DataChannel.CLOSED` oraz natychmiastowe powiadomienie `bye` przy rozłączeniu.
+  - Pełna obsługa `HTTP 401` (usunięte/nieważne konto — wylogowanie i wyczyszczenie tokenu) oraz `HTTP 403` (zablokowane konto / usunięty znajomy — zatrzymanie pętli w tle), automatyczne wygaszanie zaproszeń co 1 s, blokada podwójnego klikania zaproszeń, limit 25 MB dla załączników czatu oraz współdzielony singleton `LocalOnlineDb.getInstance()`.
+- **Serwer i panel administratora:**
+  - Możliwość usuwania kont w `/admin` (`POST /admin/users/{id}/delete`) z potwierdzeniem, natychmiastowym rozłączeniem WebSocketów i wyczyszczeniem powiązanych rekordów (znajomi, zaproszenia, flagi czatu).
+  - Natychmiastowe rozłączanie WebSocketów przy blokowaniu konta oraz naprawa wyścigu w `leave_signal_room` (stare gniazdo nie wyrzuca nowszego połączenia tego samego użytkownika).
+- **Testy regresji i pokrycie ścieżek:** nowe zestawy [RegressionTests.kt](app/src/test/kotlin/com/playwithmy/app/RegressionTests.kt), [OnlineEdgeCasesTest.kt](app/src/test/kotlin/com/playwithmy/app/online/OnlineEdgeCasesTest.kt), [OnlineMockServerBranchTest.kt](app/src/test/kotlin/com/playwithmy/app/online/OnlineMockServerBranchTest.kt), [GameReposAndViewModelsBranchTest.kt](app/src/test/kotlin/com/playwithmy/app/GameReposAndViewModelsBranchTest.kt), [AdditionalScreensUiTest.kt](app/src/test/kotlin/com/playwithmy/app/ui/AdditionalScreensUiTest.kt) oraz testy serwera (**172 testy Androida + 18 testów serwera = 190 testów**, pokrycie gałęzi: serwer **85.3%**, moduły `core-*` **86.4%**).
 
 ## v1.5 (2026-12-16)
 - **Nowa gra — Kółko i Krzyżyk (Tic-Tac-Toe):** tryb z komputerem (4 poziomy AI, na Ekspercie niepokonany Minimax alpha-beta), 2 graczy lokalnie, licznik wyników, podświetlenie linii wygrywającej, Cofnij oraz tryb **Online P2P** (`1 vs 1` i `Razem vs CPU`).

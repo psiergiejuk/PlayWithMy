@@ -679,7 +679,7 @@ async def webrtc_signaling(ws: WebSocket, invite_id: str, token: str = Query(...
             data = await ws.receive_json()
             await realtime.relay_signal(invite_id, user_id, data)
     except WebSocketDisconnect:
-        realtime.leave_signal_room(invite_id, user_id)
+        realtime.leave_signal_room(invite_id, user_id, ws)
 
 
 @app.websocket("/ws/chat-signal/{room_id}")
@@ -716,7 +716,7 @@ async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(
             data = await ws.receive_json()
             await realtime.relay_signal(room_id, user_id, data)
     except WebSocketDisconnect:
-        realtime.leave_signal_room(room_id, user_id)
+        realtime.leave_signal_room(room_id, user_id, ws)
 
 
 # --- Admin Panel (HTTP Basic Auth) ---
@@ -747,9 +747,15 @@ def admin_panel(
         if u.status != "BLOCKED":
             actions += (
                 f'<form method="post" action="/admin/users/{safe_id}/block" style="display:inline">'
-                f'<button style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">Zablokuj</button>'
-                f"</form>"
+                f'<button style="background:#f59e0b;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">Zablokuj</button>'
+                f"</form> "
             )
+        actions += (
+            f'<form method="post" action="/admin/users/{safe_id}/delete" style="display:inline" '
+            f'onsubmit="return confirm(\'Usunąć trwale konto {safe_id} ({safe_name})?\')">'
+            f'<button style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">Usuń</button>'
+            f"</form>"
+        )
         rows_html.append(
             f"<tr>"
             f"<td><code><strong>{safe_id}</strong></code></td>"
@@ -804,14 +810,42 @@ def admin_approve_user(
 
 
 @app.post("/admin/users/{user_id}/block")
-def admin_block_user(
+async def admin_block_user(
     user_id: str,
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    user = db.get(User, user_id.strip().upper())
+    uid = user_id.strip().upper()
+    user = db.get(User, uid)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     user.status = "BLOCKED"
+    db.commit()
+    await realtime.disconnect_all_user_sockets(uid, code=4403)
+    return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@app.post("/admin/users/{user_id}/delete")
+async def admin_delete_user(
+    user_id: str,
+    _admin: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    uid = user_id.strip().upper()
+    user = db.get(User, uid)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    await realtime.disconnect_all_user_sockets(uid, code=4401)
+    db.query(Friendship).filter(
+        (Friendship.user_id == uid) | (Friendship.friend_id == uid)
+    ).delete(synchronize_session=False)
+    db.query(Invite).filter(
+        (Invite.from_user_id == uid) | (Invite.to_user_id == uid)
+    ).delete(synchronize_session=False)
+    db.query(PendingChatFlag).filter(
+        (PendingChatFlag.from_user_id == uid) | (PendingChatFlag.to_user_id == uid)
+    ).delete(synchronize_session=False)
+    db.delete(user)
     db.commit()
     return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)

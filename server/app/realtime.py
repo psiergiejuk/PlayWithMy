@@ -20,6 +20,14 @@ class RealtimeManager:
             if not sockets:
                 self.user_sockets.pop(user_id, None)
 
+    async def disconnect_all_user_sockets(self, user_id: str, code: int = 4403) -> None:
+        sockets = list(self.user_sockets.pop(user_id, ()))
+        for ws in sockets:
+            try:
+                await ws.close(code=code)
+            except Exception:
+                pass
+
     def is_online(self, user_id: str) -> bool:
         return bool(self.user_sockets.get(user_id))
 
@@ -47,10 +55,11 @@ class RealtimeManager:
                 except Exception:
                     pass
 
-    def leave_signal_room(self, invite_id: str, user_id: str) -> None:
+    def leave_signal_room(self, invite_id: str, user_id: str, ws: WebSocket | None = None) -> None:
         room = self.signal_rooms.get(invite_id)
         if room is not None:
-            room.pop(user_id, None)
+            if ws is None or room.get(user_id) is ws:
+                room.pop(user_id, None)
             if not room:
                 self.signal_rooms.pop(invite_id, None)
 

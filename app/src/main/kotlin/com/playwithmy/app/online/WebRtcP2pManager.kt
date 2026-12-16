@@ -5,9 +5,15 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import org.json.JSONObject
 import org.webrtc.AudioSource
@@ -69,6 +75,8 @@ class WebRtcP2pManager(
 
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
     private val iceLock = Any()
+    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var connectTimeoutJob: Job? = null
 
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
@@ -108,6 +116,15 @@ class WebRtcP2pManager(
         disconnect()
         isHost = asHost
         _connectionState.value = P2pConnectionState.CONNECTING
+        connectTimeoutJob = managerScope.launch {
+            delay(CONNECT_TIMEOUT_MS)
+            if (_connectionState.value == P2pConnectionState.CONNECTING) {
+                Log.w(TAG, "P2P connection timed out after ${CONNECT_TIMEOUT_MS}ms")
+                _connectionState.value = P2pConnectionState.FAILED
+                signalSocket?.close(1000, "Connect timeout")
+                signalSocket = null
+            }
+        }
 
         val pcFactory = ensureFactory()
         val iceServers = listOf(
@@ -210,10 +227,19 @@ class WebRtcP2pManager(
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
 
             override fun onStateChange() {
-                if (dc.state() == DataChannel.State.OPEN) {
-                    _connectionState.value = P2pConnectionState.CONNECTED
-                    signalSocket?.close(1000, "DataChannel open")
-                    signalSocket = null
+                when (dc.state()) {
+                    DataChannel.State.OPEN -> {
+                        connectTimeoutJob?.cancel()
+                        _connectionState.value = P2pConnectionState.CONNECTED
+                        signalSocket?.close(1000, "DataChannel open")
+                        signalSocket = null
+                    }
+                    DataChannel.State.CLOSED -> {
+                        if (_connectionState.value == P2pConnectionState.CONNECTED) {
+                            _connectionState.value = P2pConnectionState.DISCONNECTED
+                        }
+                    }
+                    else -> Unit
                 }
             }
 
@@ -455,6 +481,8 @@ class WebRtcP2pManager(
     }
 
     fun disconnect() {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
         signalSocket?.close(1000, "disconnect")
         signalSocket = null
 
@@ -518,5 +546,6 @@ class WebRtcP2pManager(
 
     companion object {
         private const val TAG = "WebRtcP2pManager"
+        private const val CONNECT_TIMEOUT_MS = 25_000L
     }
 }

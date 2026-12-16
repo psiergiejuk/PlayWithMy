@@ -216,6 +216,15 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
     }
 
     @Synchronized
+    fun deletePendingOutgoingForPeer(peerId: String) {
+        writableDatabase.delete(
+            "chat_messages",
+            "peer_id = ? AND direction = ? AND status = ?",
+            arrayOf(peerId.uppercase(), ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+        )
+    }
+
+    @Synchronized
     fun getPeersWithPendingOutgoing(): Map<String, Int> {
         val result = linkedMapOf<String, Int>()
         readableDatabase.rawQuery(
@@ -376,4 +385,15 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
 
     fun getChatMediaDir(): File =
         File(context.applicationContext.filesDir, "chat_media").apply { mkdirs() }
+
+    companion object {
+        @Volatile
+        private var instance: LocalOnlineDb? = null
+
+        fun getInstance(context: Context): LocalOnlineDb {
+            return instance ?: synchronized(this) {
+                instance ?: LocalOnlineDb(context.applicationContext).also { instance = it }
+            }
+        }
+    }
 }

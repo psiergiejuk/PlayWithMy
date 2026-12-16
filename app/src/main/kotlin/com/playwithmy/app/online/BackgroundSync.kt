@@ -40,6 +40,7 @@ object BackgroundSyncCoordinator {
     internal const val ACTION_DELIVER_PENDING = "com.playwithmy.app.online.ACTION_DELIVER_PENDING"
 
     private val viewModelActive = AtomicBoolean(false)
+    internal var apiFactory: () -> PlayWithMyApi = { PlayWithMyApi() }
 
     fun isViewModelActive(): Boolean = viewModelActive.get()
 
@@ -48,7 +49,7 @@ object BackgroundSyncCoordinator {
         val appCtx = context.applicationContext
         if (!active) {
             // App UI/ViewModel closed — if there are pending outgoing P2P messages, hand off to foreground service
-            val pending = runCatching { LocalOnlineDb(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
+            val pending = runCatching { LocalOnlineDb.getInstance(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
             if (pending > 0) {
                 ensurePendingDeliveryService(appCtx)
             }
@@ -56,17 +57,19 @@ object BackgroundSyncCoordinator {
     }
 
     fun ensureDefaultWorkScheduled(context: Context) {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val request = PeriodicWorkRequestBuilder<OnlinePollWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-            WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            request
-        )
+        runCatching {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = PeriodicWorkRequestBuilder<OnlinePollWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+                WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request
+            )
+        }
     }
 
     fun ensurePendingDeliveryService(context: Context) {
@@ -80,7 +83,7 @@ object BackgroundSyncCoordinator {
 
     fun onPendingQueueChanged(context: Context) {
         val appCtx = context.applicationContext
-        val pending = runCatching { LocalOnlineDb(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
+        val pending = runCatching { LocalOnlineDb.getInstance(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
         if (pending > 0) {
             ensurePendingDeliveryService(appCtx)
         } else {
@@ -95,7 +98,7 @@ object BackgroundSyncCoordinator {
     fun applySyncMode(context: Context, active1MinEnabled: Boolean) {
         val appCtx = context.applicationContext
         ensureDefaultWorkScheduled(appCtx)
-        val pending = runCatching { LocalOnlineDb(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
+        val pending = runCatching { LocalOnlineDb.getInstance(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
         val serviceIntent = Intent(appCtx, OnlineSyncForegroundService::class.java).apply {
             action = ACTION_REFRESH_MODE
         }
@@ -111,7 +114,7 @@ object BackgroundSyncCoordinator {
         val profile = runCatching { repo.getProfileOnce() }.getOrNull() ?: return
         if (!profile.isRegistered || !profile.isApproved) return
 
-        val api = PlayWithMyApi()
+        val api = apiFactory()
         val isPl = Locale.getDefault().language.equals("pl", ignoreCase = true)
 
         runCatching { api.listIncomingInvites(profile.authToken) }
@@ -150,7 +153,7 @@ class OnlinePollWorker(
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         BackgroundSyncCoordinator.pollOnce(applicationContext)
-        val pending = runCatching { LocalOnlineDb(applicationContext).getTotalPendingOutgoingCount() }.getOrDefault(0)
+        val pending = runCatching { LocalOnlineDb.getInstance(applicationContext).getTotalPendingOutgoingCount() }.getOrDefault(0)
         if (pending > 0 && !BackgroundSyncCoordinator.isViewModelActive()) {
             BackgroundSyncCoordinator.ensurePendingDeliveryService(applicationContext)
         }
@@ -164,7 +167,7 @@ class OnlineSyncForegroundService : Service() {
 
     private lateinit var repo: OnlineRepository
     private lateinit var localDb: LocalOnlineDb
-    private val api = PlayWithMyApi()
+    private val api: PlayWithMyApi get() = BackgroundSyncCoordinator.apiFactory()
 
     private var bgUserSocket: WebSocket? = null
     private var bgChatSyncManager: P2pChatSyncManager? = null
@@ -175,7 +178,7 @@ class OnlineSyncForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         repo = OnlineRepository(applicationContext)
-        localDb = LocalOnlineDb(applicationContext)
+        localDb = LocalOnlineDb.getInstance(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -240,7 +243,21 @@ class OnlineSyncForegroundService : Service() {
                     if (!serviceScope.isActive || BackgroundSyncCoordinator.isViewModelActive()) break
                     if (localDb.getPendingOutgoing(peerId).isEmpty()) continue
 
-                    val sync = runCatching { api.requestChatSync(profile.authToken, peerId) }.getOrNull()
+                    val syncResult = runCatching { api.requestChatSync(profile.authToken, peerId) }
+                    val err = syncResult.exceptionOrNull()
+                    if (err is ApiException && err.code == 403) {
+                        if (err.message?.contains("Not a friend", ignoreCase = true) == true) {
+                            // Peer removed us from friends — stop retrying permanently
+                            localDb.deletePendingOutgoingForPeer(peerId)
+                        } else {
+                            // Account blocked/revoked — stop background retries
+                            releaseBackgroundP2p()
+                            stopSelf()
+                            return
+                        }
+                        continue
+                    }
+                    val sync = syncResult.getOrNull()
                     if (sync != null && sync.peerOnline) {
                         val mgr = ensureBackgroundChatManager(profile)
                         mgr.connectForPeer(

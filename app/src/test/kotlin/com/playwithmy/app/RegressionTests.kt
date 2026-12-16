@@ -158,4 +158,55 @@ class RegressionTests {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("seed=98765 sel=3,7").assertIsDisplayed()
     }
+
+    @Test
+    fun localOnlineDbSingletonAndDeletePendingForRemovedFriendWorkSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db1 = LocalOnlineDb.getInstance(context)
+        val db2 = LocalOnlineDb.getInstance(context)
+        assertSame("LocalOnlineDb.getInstance must return a shared singleton", db1, db2)
+
+        db1.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "del-p1",
+                peerId = "REMOVED1",
+                direction = ChatDirection.OUT,
+                type = ChatMessageType.TEXT,
+                text = "Pending to removed friend",
+                timestamp = 1000L,
+                status = ChatDeliveryStatus.PENDING,
+                isRead = true
+            )
+        )
+        db1.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "del-d1",
+                peerId = "REMOVED1",
+                direction = ChatDirection.OUT,
+                type = ChatMessageType.TEXT,
+                text = "Already delivered",
+                timestamp = 1001L,
+                status = ChatDeliveryStatus.DELIVERED,
+                isRead = true
+            )
+        )
+        db1.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "keep-p2",
+                peerId = "ACTIVE2",
+                direction = ChatDirection.OUT,
+                type = ChatMessageType.TEXT,
+                text = "Pending to active friend",
+                timestamp = 1002L,
+                status = ChatDeliveryStatus.PENDING,
+                isRead = true
+            )
+        )
+
+        // Removing friend deletes only PENDING outgoing for REMOVED1, keeping delivered history & ACTIVE2
+        db1.deletePendingOutgoingForPeer("REMOVED1")
+        assertEquals(0, db1.getPendingOutgoing("REMOVED1").size)
+        assertEquals(1, db1.getMessagesForPeer("REMOVED1").size)
+        assertEquals(1, db1.getPendingOutgoing("ACTIVE2").size)
+    }
 }

@@ -370,3 +370,323 @@ def test_legacy_db_migration_adds_avatar_columns(tmp_path):
     assert "avatar_b64" in cols
     assert "avatar_version" in cols
     assert "pending_chat_flags" in inspect(eng).get_table_names()
+
+
+def test_admin_delete_user_removes_account_and_related_records(client: TestClient):
+    u1 = _create_approved_user(client, "DoUsuniecia")
+    u2 = _create_approved_user(client, "Zostaje")
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
+    client.post("/api/chat/notify", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"], "count": 2})
+    client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]})
+
+    # Admin panel includes delete action button
+    admin_html = client.get("/admin", auth=("admin", "secret")).text
+    assert f'/admin/users/{u1["user_id"]}/delete' in admin_html
+
+    # Delete u1 via admin panel
+    del_resp = client.post(
+        f'/admin/users/{u1["user_id"]}/delete',
+        auth=("admin", "secret"),
+        follow_redirects=False,
+    )
+    assert del_resp.status_code == 303
+
+    # Deleted user's token now gets 401
+    assert client.get("/api/me", headers=auth_header(u1["auth_token"])).status_code == 401
+
+    # Friend's list and pending flags/invites are completely cleaned up
+    assert client.get("/api/friends", headers=auth_header(u2["auth_token"])).json() == []
+    assert client.get("/api/chat/pending", headers=auth_header(u2["auth_token"])).json() == []
+    assert client.get("/api/invites/incoming", headers=auth_header(u2["auth_token"])).json() == []
+
+    # Deleting nonexistent user returns 404
+    assert client.post("/admin/users/NOPE99/delete", auth=("admin", "secret")).status_code == 404
+
+
+def test_realtime_leave_signal_room_does_not_evict_newer_socket():
+    import asyncio
+    from app.realtime import RealtimeManager
+
+    class DummyWs:
+        async def accept(self):
+            pass
+
+        async def send_json(self, data):
+            pass
+
+    rm = RealtimeManager()
+    old_ws = DummyWs()
+    new_ws = DummyWs()
+
+    asyncio.run(rm.join_signal_room("room1", "USERA", old_ws))
+    asyncio.run(rm.join_signal_room("room1", "USERA", new_ws))
+
+    # Stale old_ws closing must NOT evict new_ws!
+    rm.leave_signal_room("room1", "USERA", old_ws)
+    assert rm.signal_rooms["room1"]["USERA"] is new_ws
+
+    # Closing new_ws cleanly removes it and deletes empty room
+    rm.leave_signal_room("room1", "USERA", new_ws)
+    assert "room1" not in rm.signal_rooms
+
+
+def test_admin_auth_rejects_wrong_credentials_and_unknown_users(client: TestClient):
+    assert client.get("/admin", auth=("admin", "wrong")).status_code == 401
+    assert client.post("/admin/users/ABC123/approve", auth=("admin", "wrong")).status_code == 401
+    assert client.post("/admin/users/ABC123/block", auth=("admin", "wrong")).status_code == 401
+    assert client.post("/admin/users/ABC123/delete", auth=("admin", "wrong")).status_code == 401
+    # Unknown users return 404 for valid admin
+    assert client.post("/admin/users/NOPE99/approve", auth=("admin", "secret")).status_code == 404
+    assert client.post("/admin/users/NOPE99/block", auth=("admin", "secret")).status_code == 404
+
+
+def test_register_auth_and_profile_edge_cases(client: TestClient):
+    # Whitespace-only display name rejected
+    assert client.post("/api/register", json={"display_name": "   "}).status_code == 400
+    # Missing / invalid bearer token rejected
+    assert client.get("/api/me").status_code == 401
+    assert client.get("/api/me", headers={"Authorization": "Bearer invalid"}).status_code == 401
+
+    u = _create_approved_user(client, "ProfilTest")
+    # Update FCM token (too short -> 422, valid -> 200)
+    assert client.put("/api/me/fcm", headers=auth_header(u["auth_token"]), json={"fcm_token": "short"}).status_code == 422
+    assert client.put("/api/me/fcm", headers=auth_header(u["auth_token"]), json={"fcm_token": "fcm-token-1234567890"}).status_code == 200
+    # Self-avatar fetch works even with no friends; updating avatar increments version in /api/me
+    me_av = client.get(f'/api/users/{u["user_id"]}/avatar', headers=auth_header(u["auth_token"]))
+    assert me_av.status_code == 200
+    assert me_av.json()["avatar_version"] == 0
+    assert client.put("/api/me/avatar", headers=auth_header(u["auth_token"]), json={"avatar_b64": "Zm9v"}).status_code == 200
+    assert client.get("/api/me", headers=auth_header(u["auth_token"])).json()["avatar_version"] == 1
+    assert client.get(f'/api/users/{u["user_id"]}/avatar', headers=auth_header(u["auth_token"])).json()["avatar_version"] == 1
+    # Oversized avatar rejected by validation
+    huge_b64 = "A" * 300_000
+    assert client.put("/api/me/avatar", headers=auth_header(u["auth_token"]), json={"avatar_b64": huge_b64}).status_code == 422
+
+
+def test_invite_conflicts_and_foreign_user_paths(client: TestClient):
+    u1 = _create_approved_user(client, "Sender")
+    u2 = _create_approved_user(client, "Receiver")
+    u3 = _create_approved_user(client, "Outsider")
+
+    # Inviting non-friend returns 403
+    assert client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).status_code == 403
+
+    # Adding same friend twice is idempotent
+    assert client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]}).status_code == 201
+    assert client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]}).status_code == 201
+
+    inv = client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).json()
+    inv_id = inv["invite_id"]
+
+    # Sender and outsider cannot accept or decline recipient's invite
+    assert client.post(f"/api/invites/{inv_id}/accept", headers=auth_header(u1["auth_token"])).status_code == 404
+    assert client.post(f"/api/invites/{inv_id}/accept", headers=auth_header(u3["auth_token"])).status_code == 404
+    assert client.post(f"/api/invites/{inv_id}/decline", headers=auth_header(u3["auth_token"])).status_code == 404
+
+    # Accepting twice returns 409 on second call; declining after accept returns 409
+    assert client.post(f"/api/invites/{inv_id}/accept", headers=auth_header(u2["auth_token"])).status_code == 200
+    assert client.post(f"/api/invites/{inv_id}/accept", headers=auth_header(u2["auth_token"])).status_code == 409
+    assert client.post(f"/api/invites/{inv_id}/decline", headers=auth_header(u2["auth_token"])).status_code == 409
+
+
+def test_websocket_auth_rejection_and_ping_pong(client: TestClient):
+    from starlette.websockets import WebSocketDisconnect
+
+    u1 = _create_approved_user(client, "WsUser1")
+    u2 = _create_approved_user(client, "WsUser2")
+    pending = client.post("/api/register", json={"display_name": "PendingWs"}).json()
+
+    # Invalid token and unapproved user rejected on /ws/user
+    with pytest.raises(WebSocketDisconnect) as exc_bad:
+        with client.websocket_connect("/ws/user?token=invalid_token") as ws:
+            ws.receive_text()
+    assert exc_bad.value.code == 4401
+
+    with pytest.raises(WebSocketDisconnect) as exc_pending:
+        with client.websocket_connect(f'/ws/user?token={pending["auth_token"]}') as ws:
+            ws.receive_text()
+    assert exc_pending.value.code == 4401
+
+    # Valid user ping -> pong
+    with client.websocket_connect(f'/ws/user?token={u1["auth_token"]}') as ws:
+        ws.send_text("ping")
+        assert ws.receive_text() == "pong"
+
+    # /ws/signal rejects unknown invite
+    with pytest.raises(WebSocketDisconnect) as exc_sig:
+        with client.websocket_connect(f'/ws/signal/nonexistent?token={u1["auth_token"]}') as ws:
+            ws.receive_text()
+    assert exc_sig.value.code == 4403
+
+    # /ws/chat-signal rejects non-friend and invalid token
+    with pytest.raises(WebSocketDisconnect) as exc_chat:
+        with client.websocket_connect(f'/ws/chat-signal/{u2["user_id"]}?token={u1["auth_token"]}') as ws:
+            ws.receive_text()
+    assert exc_chat.value.code == 4403
+
+    with pytest.raises(WebSocketDisconnect) as exc_chat_bad:
+        with client.websocket_connect(f'/ws/chat-signal/{u2["user_id"]}?token=invalid_tok') as ws:
+            ws.receive_text()
+    assert exc_chat_bad.value.code == 4403
+
+
+def test_server_extra_edge_branches(client: TestClient, tmp_path, monkeypatch):
+    import asyncio
+    import json
+    import sys
+    import types
+    from starlette.websockets import WebSocketDisconnect
+    from app import push as server_push
+    from app.realtime import RealtimeManager
+
+    # 1. Non-Bearer Authorization header -> 401
+    assert client.get("/api/me", headers={"Authorization": "Basic abc"}).status_code == 401
+
+    # 2. Invite to blocked friend -> 404; nonexistent invite accept/decline -> 404
+    u1 = _create_approved_user(client, "EdgeA")
+    u2 = _create_approved_user(client, "EdgeB")
+    u3 = _create_approved_user(client, "EdgeC")
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
+    assert client.post("/api/invites/does-not-exist/accept", headers=auth_header(u1["auth_token"])).status_code == 404
+    assert client.post("/api/invites/does-not-exist/decline", headers=auth_header(u1["auth_token"])).status_code == 404
+
+    # Pending invite cannot be joined on /ws/signal; accepted invite cannot be joined by outsider
+    inv = client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).json()
+    with pytest.raises(WebSocketDisconnect) as exc_unacc:
+        with client.websocket_connect(f'/ws/signal/{inv["invite_id"]}?token={u1["auth_token"]}') as ws:
+            ws.receive_text()
+    assert exc_unacc.value.code == 4403
+
+    client.post(f'/api/invites/{inv["invite_id"]}/accept', headers=auth_header(u2["auth_token"]))
+    with pytest.raises(WebSocketDisconnect) as exc_out:
+        with client.websocket_connect(f'/ws/signal/{inv["invite_id"]}?token={u3["auth_token"]}') as ws:
+            ws.receive_text()
+    assert exc_out.value.code == 4403
+
+    # Non-ping message on /ws/user is ignored safely
+    with client.websocket_connect(f'/ws/user?token={u1["auth_token"]}') as ws:
+        ws.send_text("hello-ignored")
+        ws.send_text("ping")
+        assert ws.receive_text() == "pong"
+
+    # Block u2 -> u1 inviting blocked friend returns 404; /admin renders all statuses
+    client.post(f'/admin/users/{u2["user_id"]}/block', auth=("admin", "secret"))
+    assert client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).status_code == 404
+    client.post("/api/register", json={"display_name": "PendingAdminView"})
+    admin_html = client.get("/admin", auth=("admin", "secret")).text
+    assert "BLOCKED" in admin_html and "PENDING" in admin_html and "APPROVED" in admin_html
+
+    # 3. RealtimeManager dead sockets, multi-socket disconnect, disconnect_all_user_sockets
+    class FailingWs:
+        def __init__(self, fail_send=False, fail_close=False):
+            self.fail_send = fail_send
+            self.fail_close = fail_close
+            self.closed = False
+            self.sent = []
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, data):
+            if self.fail_send:
+                raise RuntimeError("broken pipe")
+            self.sent.append(data)
+
+        async def close(self, code=1000):
+            if self.fail_close:
+                raise RuntimeError("already closed")
+            self.closed = True
+
+    rm = RealtimeManager()
+    w1 = FailingWs(fail_send=True, fail_close=True)
+    w2 = FailingWs()
+    asyncio.run(rm.connect_user("U1", w1))
+    asyncio.run(rm.connect_user("U1", w2))
+    # notify_user prunes dead w1 and delivers to w2
+    asyncio.run(rm.notify_user("U1", {"type": "test"}))
+    assert w2.sent == [{"type": "test"}]
+    assert w1 not in rm.user_sockets.get("U1", set())
+    # disconnect_user when unknown user is a no-op; disconnecting 1 of 2 sockets keeps user online
+    rm.disconnect_user("UNKNOWN", w1)
+    asyncio.run(rm.connect_user("U1", w1))
+    rm.disconnect_user("U1", w1)
+    assert rm.is_online("U1")
+    # disconnect_all_user_sockets handles both failing and healthy sockets + unknown user
+    asyncio.run(rm.connect_user("U1", w1))
+    asyncio.run(rm.disconnect_all_user_sockets("U1", code=4403))
+    assert w2.closed is True
+    assert not rm.is_online("U1")
+    asyncio.run(rm.disconnect_all_user_sockets("UNKNOWN", code=4403))
+
+    # Signal room dead peer handling & leave on missing room
+    p_dead = FailingWs(fail_send=True)
+    p_ok = FailingWs()
+    asyncio.run(rm.join_signal_room("r1", "A", p_dead))
+    asyncio.run(rm.join_signal_room("r1", "B", p_ok))
+    asyncio.run(rm.relay_signal("r1", "B", {"type": "ice"}))
+    rm.leave_signal_room("missing_room", "A", p_ok)
+    rm.leave_signal_room("r1", "A", p_dead)
+    rm.leave_signal_room("r1", "B", p_ok)
+
+    # 4. push.py branches (no token, empty sa_path, missing file, 200 ok, 500 fail, exception)
+    assert asyncio.run(server_push.send_invite_push(None, "A", "inv1", 120)) is False
+    monkeypatch.setattr(server_push.settings, "fcm_service_account_json", "")
+    assert asyncio.run(server_push.send_invite_push("tok", "A", "inv1", 120)) is False
+    monkeypatch.setattr(server_push.settings, "fcm_service_account_json", str(tmp_path / "does-not-exist.json"))
+    assert asyncio.run(server_push.send_invite_push("tok", "A", "inv1", 120)) is False
+
+    # Cover init_db idempotency on an already-migrated DB
+    idemp_eng = server_models.create_db_engine(f"sqlite:///{tmp_path / 'idemp.db'}")
+    server_models.init_db(idemp_eng)
+    server_models.init_db(idemp_eng)
+
+    sa_file = tmp_path / "sa.json"
+    sa_file.write_text(json.dumps({"project_id": "demo-proj"}), encoding="utf-8")
+    monkeypatch.setattr(server_push.settings, "fcm_service_account_json", str(sa_file))
+
+    class FakeCreds:
+        token = "fake-jwt"
+        def refresh(self, req):
+            pass
+
+    fake_google = types.ModuleType("google")
+    fake_auth = types.ModuleType("google.auth")
+    fake_transport = types.ModuleType("google.auth.transport")
+    fake_requests = types.ModuleType("google.auth.transport.requests")
+    fake_requests.Request = lambda: object()
+    fake_oauth2 = types.ModuleType("google.oauth2")
+    fake_sa = types.ModuleType("google.oauth2.service_account")
+    fake_sa.Credentials = types.SimpleNamespace(from_service_account_info=lambda info, scopes: FakeCreds())
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.auth", fake_auth)
+    monkeypatch.setitem(sys.modules, "google.auth.transport", fake_transport)
+    monkeypatch.setitem(sys.modules, "google.auth.transport.requests", fake_requests)
+    monkeypatch.setitem(sys.modules, "google.oauth2", fake_oauth2)
+    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", fake_sa)
+
+    import httpx
+
+    class FakeResp:
+        def __init__(self, status_code, text="ok"):
+            self.status_code = status_code
+            self.text = text
+
+    def make_client(status_code=200, raise_err=False):
+        class FakeClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): pass
+            async def post(self, *a, **kw):
+                if raise_err:
+                    raise RuntimeError("network down")
+                return FakeResp(status_code, "err")
+        return FakeClient
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client(200))
+    assert asyncio.run(server_push.send_invite_push("tok", "A", "inv1", 120)) is True
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client(500))
+    assert asyncio.run(server_push.send_invite_push("tok", "A", "inv1", 120)) is False
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client(raise_err=True))
+    assert asyncio.run(server_push.send_invite_push("tok", "A", "inv1", 120)) is False

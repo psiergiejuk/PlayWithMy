@@ -1,8 +1,11 @@
 package com.playwithmy.app.online
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -51,8 +54,8 @@ data class ActiveOnlineGame(
 class OnlineViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = OnlineRepository(application.applicationContext)
-    private val api = PlayWithMyApi()
-    private val localDb = LocalOnlineDb(application.applicationContext)
+    internal var api = PlayWithMyApi()
+    private val localDb = LocalOnlineDb.getInstance(application.applicationContext)
 
     val profile: StateFlow<OnlineProfile> = repository.profileFlow.stateIn(
         scope = viewModelScope,
@@ -137,13 +140,30 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private var userSocket: WebSocket? = null
+    private var userSocketKeepAliveJob: Job? = null
+    private var userSocketReconnectJob: Job? = null
+    private var userSocketReconnectAttempt: Int = 0
     private var countdownJob: Job? = null
+    private var incomingExpiryJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
         BackgroundSyncCoordinator.setViewModelActive(application.applicationContext, true)
         InviteNotificationHelper.ensureChannel(application.applicationContext)
+        registerNetworkCallback()
+        startIncomingInvitesExpiryTicker()
         viewModelScope.launch(Dispatchers.IO) {
             _chatSummaries.value = localDb.getChatSummaries()
+        }
+        viewModelScope.launch {
+            p2pManager.connectionState.collect { st ->
+                if ((st == P2pConnectionState.DISCONNECTED || st == P2pConnectionState.FAILED) &&
+                    _activeOnlineGame.value != null
+                ) {
+                    _activeOnlineGame.value = null
+                    _statusMessage.value = "Utracono połączenie P2P / P2P connection lost"
+                }
+            }
         }
         viewModelScope.launch {
             repository.profileFlow.collect { current ->
@@ -217,7 +237,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 .onFailure { err ->
-                    _statusMessage.value = err.message ?: "Connection error"
+                    if (err is ApiException && err.code == 403) {
+                        handleAccountBlocked()
+                    } else if (err is ApiException && err.code == 401) {
+                        handleAccountRemovedOrInvalid()
+                    } else {
+                        _statusMessage.value = err.message ?: "Connection error"
+                    }
                 }
             _isBusy.value = false
         }
@@ -243,17 +269,25 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun removeFriend(friendId: String) {
         val token = profile.value.authToken
         if (token.isBlank()) return
+        val normalized = friendId.uppercase()
         viewModelScope.launch {
             runCatching { api.removeFriend(token, friendId) }
                 .onSuccess {
-                    _friends.value = _friends.value.filterNot { it.userId == friendId }
+                    _friends.value = _friends.value.filterNot { it.userId.equals(normalized, ignoreCase = true) }
+                    withContext(Dispatchers.IO) {
+                        localDb.deletePendingOutgoingForPeer(normalized)
+                        _chatSummaries.value = localDb.getChatSummaries()
+                    }
+                    if (_activeChatPeerId.value == normalized) closeChat()
+                    if (_peerUserId.value.equals(normalized, ignoreCase = true)) disconnectP2p()
+                    BackgroundSyncCoordinator.onPendingQueueChanged(getApplication())
                 }
         }
     }
 
     fun sendInvite(friend: FriendDto) {
         val token = profile.value.authToken
-        if (token.isBlank()) return
+        if (token.isBlank() || _isBusy.value || _outgoingInvite.value != null) return
         viewModelScope.launch {
             _isBusy.value = true
             _statusMessage.value = null
@@ -273,7 +307,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun acceptInvite(invite: InviteDto) {
         val token = profile.value.authToken
-        if (token.isBlank()) return
+        if (token.isBlank() || _isBusy.value || p2pManager.connectionState.value == P2pConnectionState.CONNECTING) return
         InviteNotificationHelper.cancelInviteNotification(getApplication(), invite.inviteId)
         viewModelScope.launch {
             _isBusy.value = true
@@ -337,6 +371,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun sendP2pMessage(payload: JSONObject): Boolean = p2pManager.sendJson(payload)
 
     fun disconnectP2p() {
+        runCatching { p2pManager.sendJson(JSONObject().put("type", "bye")) }
         countdownJob?.cancel()
         _outgoingInvite.value = null
         _activeOnlineGame.value = null
@@ -350,14 +385,50 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun openUserSocketIfNeeded(token: String) {
         if (userSocket != null) return
+        userSocketReconnectJob?.cancel()
         userSocket = api.connectUserSocket(
             token = token,
-            onEvent = { event -> handleUserSocketEvent(event, token) },
-            onClosed = { userSocket = null }
+            onEvent = { event ->
+                userSocketReconnectAttempt = 0
+                handleUserSocketEvent(event, token)
+            },
+            onClosed = {
+                userSocket = null
+                userSocketKeepAliveJob?.cancel()
+                scheduleUserSocketReconnect()
+            }
         )
+        userSocketKeepAliveJob?.cancel()
+        userSocketKeepAliveJob = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(25_000L)
+                val ws = userSocket ?: break
+                val sent = runCatching { ws.send("ping") }.getOrDefault(false)
+                if (!sent) {
+                    userSocket = null
+                    scheduleUserSocketReconnect()
+                    break
+                }
+            }
+        }
     }
 
-    private fun handleUserSocketEvent(event: JSONObject, token: String) {
+    private fun scheduleUserSocketReconnect() {
+        if (userSocketReconnectJob?.isActive == true) return
+        val current = profile.value
+        if (!current.isRegistered || !current.isApproved) return
+        userSocketReconnectAttempt = (userSocketReconnectAttempt + 1).coerceAtMost(4)
+        val backoffMs = (3_000L * (1 shl (userSocketReconnectAttempt - 1))).coerceAtMost(24_000L)
+        userSocketReconnectJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(backoffMs)
+            val fresh = profile.value
+            if (fresh.isRegistered && fresh.isApproved && userSocket == null) {
+                openUserSocketIfNeeded(fresh.authToken)
+            }
+        }
+    }
+
+    internal fun handleUserSocketEvent(event: JSONObject, token: String) {
         when (event.optString("type")) {
             "invite_received" -> {
                 val obj = event.optJSONObject("invite") ?: return
@@ -426,7 +497,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun handleIncomingP2pJson(json: JSONObject) {
+    internal fun handleIncomingP2pJson(json: JSONObject) {
         when (json.optString("type")) {
             "launch_game" -> {
                 val game = runCatching { PlayWithMyGame.valueOf(json.getString("game")) }.getOrNull() ?: return
@@ -443,6 +514,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             }
             "return_lobby" -> {
                 _activeOnlineGame.value = null
+                _statusMessage.value = "Znajomy wrócił do wspólnego salonu / Friend returned to lobby"
+            }
+            "bye" -> {
+                countdownJob?.cancel()
+                _outgoingInvite.value = null
+                _activeOnlineGame.value = null
+                _peerName.value = ""
+                p2pManager.disconnect()
+                _statusMessage.value = "Znajomy zakończył połączenie / Friend disconnected"
             }
             else -> {
                 _p2pMessages.tryEmit(json)
@@ -514,12 +594,30 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
             val copied = runCatching {
                 cr.openInputStream(uri)?.use { input ->
-                    destFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                destFile.exists() && destFile.length() > 0L
-            }.getOrDefault(false)
+                    destFile.outputStream().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_CHAT_MEDIA_BYTES) {
+                                return@runCatching -1L
+                            }
+                            output.write(buf, 0, read)
+                        }
+                        total
+                    }
+                } ?: 0L
+            }.getOrDefault(0L)
 
-            if (!copied) {
+            if (copied < 0L) {
+                runCatching { destFile.delete() }
+                _statusMessage.value = "Plik jest za duży (maks. 25 MB) / File too large (max 25 MB)"
+                return@launch
+            }
+            if (copied == 0L || !destFile.exists()) {
+                runCatching { destFile.delete() }
                 _statusMessage.value = "Nie udało się odczytać pliku / Could not read file"
                 return@launch
             }
@@ -725,13 +823,93 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         out.toByteArray()
     }.getOrNull()
 
+    internal fun handleAccountBlocked() {
+        closeUserSocketOnly()
+        disconnectP2p()
+        viewModelScope.launch {
+            repository.updateStatus("BLOCKED")
+            _friends.value = emptyList()
+            _incomingInvites.value = emptyList()
+            _statusMessage.value = "Konto zostało zablokowane przez administratora / Account blocked by admin"
+        }
+    }
+
+    internal fun handleAccountRemovedOrInvalid() {
+        closeUserSocketOnly()
+        disconnectP2p()
+        viewModelScope.launch {
+            repository.clearProfile()
+            _friends.value = emptyList()
+            _incomingInvites.value = emptyList()
+            _statusMessage.value = "Konto zostało usunięte lub sesja wygasła — zarejestruj się ponownie / Account removed — please register again"
+        }
+    }
+
+    private fun closeUserSocketOnly() {
+        userSocketKeepAliveJob?.cancel()
+        userSocketReconnectJob?.cancel()
+        userSocket?.close(1000, "closed")
+        userSocket = null
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val current = profile.value
+                if (current.isRegistered && current.isApproved) {
+                    userSocketReconnectAttempt = 0
+                    if (userSocket == null) {
+                        openUserSocketIfNeeded(current.authToken)
+                    }
+                    refreshAll()
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun startIncomingInvitesExpiryTicker() {
+        incomingExpiryJob?.cancel()
+        incomingExpiryJob = viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                val current = _incomingInvites.value
+                if (current.isEmpty()) continue
+                val updated = current.mapNotNull { inv ->
+                    val next = inv.remainingSeconds - 1
+                    if (next > 0) inv.copy(remainingSeconds = next) else null
+                }
+                if (updated != current) {
+                    _incomingInvites.value = updated
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         countdownJob?.cancel()
+        incomingExpiryJob?.cancel()
+        userSocketKeepAliveJob?.cancel()
+        userSocketReconnectJob?.cancel()
+        networkCallback?.let { cb ->
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         userSocket?.close(1000, "ViewModel cleared")
         userSocket = null
         chatSyncManager.release()
         p2pManager.release()
         BackgroundSyncCoordinator.setViewModelActive(getApplication(), false)
+    }
+
+    companion object {
+        private const val MAX_CHAT_MEDIA_BYTES = 25L * 1024L * 1024L
     }
 }

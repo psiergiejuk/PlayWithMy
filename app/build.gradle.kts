@@ -5,7 +5,7 @@ plugins {
 }
 
 base {
-    archivesName.set("PlayWithMy-v1.5.1")
+    archivesName.set("PlayWithMy-v1.6")
 }
 
 android {
@@ -16,8 +16,8 @@ android {
         applicationId = "com.playwithmy.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "v1.5.1"
+        versionCode = 9
+        versionName = "v1.6"
     }
 
     signingConfigs {
