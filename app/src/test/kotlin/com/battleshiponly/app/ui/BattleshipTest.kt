@@ -1,5 +1,8 @@
 package com.battleshiponly.app.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -251,5 +254,53 @@ class BattleshipTest {
         // Switch to Own Fleet tab on portrait
         composeRule.onNodeWithText("Twoja flota (10)").performScrollTo().performClick()
         composeRule.onNodeWithText("Twoja flota").assertIsDisplayed()
+    }
+
+    @Test
+    fun portraitBattleAutoSwitchesBoardBasedOnTurn() {
+        var gameState by mutableStateOf(
+            BsGameState(
+                phase = BsPhase.PLAYING,
+                playerBoard = BsBoard.randomFleet(Random(1)),
+                enemyBoard = BsBoard.randomFleet(Random(2)),
+                isPlayerTurn = true
+            )
+        )
+
+        composeRule.setContent {
+            PlayWithMyTheme(HubTheme.LIGHT) {
+                BattleshipScreen(
+                    isPl = true,
+                    state = gameState,
+                    isOnline = false,
+                    onBack = {},
+                    onRandomizeFleet = {},
+                    onClearFleet = {},
+                    onToggleOrientation = {},
+                    onPlaceShipCell = {},
+                    onStartOrReady = {},
+                    onFireAtEnemy = {},
+                    onNewMatch = {}
+                )
+            }
+        }
+
+        // Player's turn -> shows enemy radar board
+        composeRule.onNodeWithText("Strzelaj w planszę wroga").assertIsDisplayed()
+
+        // Switch to opponent's turn -> automatically switches to own fleet
+        composeRule.runOnIdle {
+            gameState = gameState.copy(isPlayerTurn = false)
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Twoja flota • Ruch: Komputer").assertIsDisplayed()
+
+        // Switch back to player's turn -> automatically switches back to enemy radar
+        composeRule.runOnIdle {
+            gameState = gameState.copy(isPlayerTurn = true)
+        }
+        composeRule.mainClock.advanceTimeBy(600L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Strzelaj w planszę wroga").assertIsDisplayed()
     }
 }

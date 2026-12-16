@@ -177,81 +177,28 @@ object DrawingExporter {
         }
 
         val baseDim = min(width, height)
+        if (strokes.any { it.tool == DrawTool.FILL }) {
+            val rasterW = width.roundToInt().coerceAtLeast(1)
+            val rasterH = height.roundToInt().coerceAtLeast(1)
+            val bmp = DrawingRasterizer.renderStrokesToBitmap(rasterW, rasterH, strokes)
+            try {
+                canvas.drawBitmap(bmp, null, android.graphics.RectF(0f, 0f, width, height), null)
+            } finally {
+                bmp.recycle()
+            }
+            return
+        }
+
         for (stroke in strokes) {
-            if (stroke.points.isEmpty()) continue
-            val baseColor = stroke.colorArgb.toInt()
-
-            if (stroke.tool == DrawTool.TEXT) {
-                if (stroke.text.isBlank()) continue
-                val p = stroke.points[0]
-                val textSizePx = (stroke.widthRatio * baseDim * 3.2f)
-                    .coerceIn(baseDim * 0.025f, baseDim * 0.14f)
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = baseColor
-                    textSize = textSizePx
-                    style = Paint.Style.FILL
-                }
-                val startX = p.x * width
-                var lineY = p.y * height
-                val lineStep = textSizePx * 1.25f
-                for (line in stroke.text.split("\n")) {
-                    canvas.drawText(line, startX, lineY, textPaint)
-                    lineY += lineStep
-                }
-                continue
-            }
-
-            val strokePx = (stroke.widthRatio * baseDim).coerceAtLeast(2f)
-            val paintColor = when (stroke.tool) {
-                DrawTool.ERASER -> PAPER_COLOR_INT
-                DrawTool.HIGHLIGHTER -> Color.argb(
-                    (255 * 0.34f).roundToInt(),
-                    Color.red(baseColor),
-                    Color.green(baseColor),
-                    Color.blue(baseColor)
-                )
-                DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> baseColor
-            }
-
-            if (stroke.points.size == 1) {
-                val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = paintColor
-                    style = Paint.Style.FILL
-                }
-                val p = stroke.points[0]
-                canvas.drawCircle(p.x * width, p.y * height, strokePx / 2f, dotPaint)
-                continue
-            }
-
-            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = paintColor
-                strokeWidth = strokePx
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
-                strokeJoin = Paint.Join.ROUND
-            }
-
-            if (stroke.tool == DrawTool.LINE || stroke.points.size == 2) {
-                val a = stroke.points.first()
-                val b = stroke.points.last()
-                canvas.drawLine(a.x * width, a.y * height, b.x * width, b.y * height, strokePaint)
-                continue
-            }
-
-            val path = Path().apply {
-                val first = stroke.points[0]
-                moveTo(first.x * width, first.y * height)
-                for (i in 1 until stroke.points.size) {
-                    val prev = stroke.points[i - 1]
-                    val curr = stroke.points[i]
-                    val midX = (prev.x + curr.x) * 0.5f * width
-                    val midY = (prev.y + curr.y) * 0.5f * height
-                    quadTo(prev.x * width, prev.y * height, midX, midY)
-                }
-                val last = stroke.points.last()
-                lineTo(last.x * width, last.y * height)
-            }
-            canvas.drawPath(path, strokePaint)
+            DrawingRasterizer.drawVectorStroke(
+                canvas = canvas,
+                width = width,
+                height = height,
+                baseDim = baseDim,
+                stroke = stroke,
+                eraserClearsAlpha = false,
+                paperColorInt = PAPER_COLOR_INT
+            )
         }
     }
 

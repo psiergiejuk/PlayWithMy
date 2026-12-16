@@ -42,6 +42,7 @@ class DrawingScreenUiTest {
         // Icon-only tool buttons (accessible via tooltip/contentDescription)
         composeRule.onNodeWithContentDescription("Pisak").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Linia").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Wypełnienie").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Tekst").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Zakreślacz").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Gumka").assertIsDisplayed()

@@ -1,5 +1,10 @@
 package com.battleshiponly.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -46,10 +51,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,8 +97,29 @@ fun BattleshipScreen(
     onNewMatch: () -> Unit,
     onSelectDifficulty: ((BsDifficulty) -> Unit)? = null
 ) {
-    // On portrait phones during battle, user can flip between Enemy Waters (default) and Own Fleet
-    var showOwnBoardOnPortrait by remember { mutableStateOf(false) }
+    // On portrait phones during battle, automatically switch between Enemy Waters (my turn)
+    // and Own Fleet (opponent's turn), while still letting the player peek manually via tabs.
+    var showOwnBoardOnPortrait by remember {
+        mutableStateOf(state.phase == BsPhase.PLAYING && !state.isPlayerTurn)
+    }
+
+    LaunchedEffect(state.phase, state.isPlayerTurn) {
+        when (state.phase) {
+            BsPhase.PLAYING -> {
+                if (!state.isPlayerTurn) {
+                    showOwnBoardOnPortrait = true
+                } else {
+                    if (showOwnBoardOnPortrait && state.playerBoard.shots.isNotEmpty()) {
+                        delay(500L)
+                    }
+                    showOwnBoardOnPortrait = false
+                }
+            }
+            BsPhase.PLAYER_WON -> showOwnBoardOnPortrait = false
+            BsPhase.ENEMY_WON -> showOwnBoardOnPortrait = true
+            BsPhase.SETUP -> showOwnBoardOnPortrait = false
+        }
+    }
 
     val enemyName = opponentLabel ?: if (isPl) "Komputer" else "Computer"
     val statusBanner = if (isPl) state.lastMessagePl else state.lastMessageEn
@@ -304,6 +332,7 @@ fun BattleshipScreen(
                                 board = state.enemyBoard,
                                 revealShips = state.isGameOver && !isOnline,
                                 interactive = state.phase == BsPhase.PLAYING && state.isPlayerTurn,
+                                highlighted = state.phase == BsPhase.PLAYING && state.isPlayerTurn,
                                 cellTagPrefix = "enemy",
                                 onCellClick = onFireAtEnemy,
                                 modifier = Modifier.weight(1f)
@@ -313,6 +342,7 @@ fun BattleshipScreen(
                                 board = state.playerBoard,
                                 revealShips = true,
                                 interactive = false,
+                                highlighted = state.phase == BsPhase.PLAYING && !state.isPlayerTurn,
                                 cellTagPrefix = "own",
                                 onCellClick = {},
                                 modifier = Modifier.weight(1f)
@@ -348,30 +378,44 @@ fun BattleshipScreen(
                             )
                         }
 
-                        if (!showOwnBoardOnPortrait) {
-                            BattleshipGridCard(
-                                title = if (isPl) "Strzelaj w planszę wroga" else "Fire at enemy waters",
-                                board = state.enemyBoard,
-                                revealShips = state.isGameOver && !isOnline,
-                                interactive = state.phase == BsPhase.PLAYING && state.isPlayerTurn,
-                                cellTagPrefix = "enemy",
-                                onCellClick = onFireAtEnemy,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 390.dp)
-                            )
-                        } else {
-                            BattleshipGridCard(
-                                title = if (isPl) "Twoja flota" else "Your fleet",
-                                board = state.playerBoard,
-                                revealShips = true,
-                                interactive = false,
-                                cellTagPrefix = "own",
-                                onCellClick = {},
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 390.dp)
-                            )
+                        AnimatedContent(
+                            targetState = showOwnBoardOnPortrait,
+                            transitionSpec = {
+                                fadeIn(animationSpec = tween(220)) togetherWith fadeOut(animationSpec = tween(180))
+                            },
+                            label = "battleship_board_switch"
+                        ) { showOwn ->
+                            if (!showOwn) {
+                                BattleshipGridCard(
+                                    title = if (isPl) "Strzelaj w planszę wroga" else "Fire at enemy waters",
+                                    board = state.enemyBoard,
+                                    revealShips = state.isGameOver && !isOnline,
+                                    interactive = state.phase == BsPhase.PLAYING && state.isPlayerTurn,
+                                    highlighted = state.phase == BsPhase.PLAYING && state.isPlayerTurn,
+                                    cellTagPrefix = "enemy",
+                                    onCellClick = onFireAtEnemy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 390.dp)
+                                )
+                            } else {
+                                BattleshipGridCard(
+                                    title = if (state.phase == BsPhase.PLAYING && !state.isPlayerTurn) {
+                                        if (isPl) "Twoja flota • Ruch: $enemyName" else "Your fleet • $enemyName's turn"
+                                    } else {
+                                        if (isPl) "Twoja flota" else "Your fleet"
+                                    },
+                                    board = state.playerBoard,
+                                    revealShips = true,
+                                    interactive = false,
+                                    highlighted = state.phase == BsPhase.PLAYING && !state.isPlayerTurn,
+                                    cellTagPrefix = "own",
+                                    onCellClick = {},
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 390.dp)
+                                )
+                            }
                         }
                     }
 
@@ -403,13 +447,17 @@ private fun BattleshipGridCard(
     interactive: Boolean,
     cellTagPrefix: String,
     onCellClick: (BsPos) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false
 ) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            width = if (highlighted) 2.dp else 1.2.dp,
+            color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
         shadowElevation = 2.dp
     ) {
         Column(

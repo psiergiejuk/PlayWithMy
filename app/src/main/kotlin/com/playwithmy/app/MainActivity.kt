@@ -12,10 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
@@ -30,10 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -42,12 +37,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.playwithmy.app.data.HubRepository
 import com.playwithmy.app.data.HubSettings
+import com.playwithmy.app.online.DockedCallContainer
+import com.playwithmy.app.online.DockedCallPanel
 import com.playwithmy.app.online.InviteNotificationHelper
 import com.playwithmy.app.online.OnlineFamilyScreen
 import com.playwithmy.app.online.OnlineGameHost
 import com.playwithmy.app.online.OnlineViewModel
 import com.playwithmy.app.online.P2pConnectionState
-import com.playwithmy.app.online.VideoPipOverlay
 import com.playwithmy.app.ui.BattleshipGameHost
 import com.playwithmy.app.ui.CheckersGameHost
 import com.playwithmy.app.ui.DrawingGameHost
@@ -78,8 +74,15 @@ private enum class HubDestination {
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_DEBUG_PREVIEW_CALL = "com.playwithmy.app.DEBUG_PREVIEW_CALL"
+        const val EXTRA_DEBUG_DESTINATION = "com.playwithmy.app.DEBUG_DESTINATION"
+    }
+
     private var openOnlineLobbyTrigger by mutableIntStateOf(0)
     private var pendingChatPeerId by mutableStateOf<String?>(null)
+    private var debugPreviewCall by mutableStateOf(false)
+    private var debugDestinationName by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,7 +93,11 @@ class MainActivity : ComponentActivity() {
             PlayWithMyApp(
                 openOnlineLobbyTrigger = openOnlineLobbyTrigger,
                 pendingChatPeerId = pendingChatPeerId,
-                onConsumePendingChatPeer = { pendingChatPeerId = null }
+                onConsumePendingChatPeer = { pendingChatPeerId = null },
+                debugPreviewCall = debugPreviewCall,
+                onDismissDebugPreviewCall = { debugPreviewCall = false },
+                debugDestinationName = debugDestinationName,
+                onConsumeDebugDestination = { debugDestinationName = null }
             )
         }
     }
@@ -107,6 +114,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleLaunchIntent(intent: Intent?) {
+        if (BuildConfig.DEBUG && intent != null) {
+            if (intent.getBooleanExtra(EXTRA_DEBUG_PREVIEW_CALL, false)) {
+                debugPreviewCall = true
+            }
+            val dest = intent.getStringExtra(EXTRA_DEBUG_DESTINATION)
+            if (!dest.isNullOrBlank()) {
+                debugDestinationName = dest
+            }
+        }
         if (intent?.getBooleanExtra(InviteNotificationHelper.EXTRA_OPEN_ONLINE_LOBBY, false) == true) {
             intent.removeExtra(InviteNotificationHelper.EXTRA_OPEN_ONLINE_LOBBY)
             val chatPeer = intent.getStringExtra(InviteNotificationHelper.EXTRA_CHAT_PEER_ID)
@@ -124,6 +140,10 @@ private fun PlayWithMyApp(
     openOnlineLobbyTrigger: Int = 0,
     pendingChatPeerId: String? = null,
     onConsumePendingChatPeer: () -> Unit = {},
+    debugPreviewCall: Boolean = false,
+    onDismissDebugPreviewCall: () -> Unit = {},
+    debugDestinationName: String? = null,
+    onConsumeDebugDestination: () -> Unit = {},
     onlineViewModel: OnlineViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -142,8 +162,18 @@ private fun PlayWithMyApp(
 
     var destination by rememberSaveable { mutableStateOf(HubDestination.HUB) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var debugPreviewMic by rememberSaveable { mutableStateOf(true) }
+    var debugPreviewCamera by rememberSaveable { mutableStateOf(true) }
     val strings = hubStringsFor(hubSettings.language)
     val isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL
+
+    LaunchedEffect(debugDestinationName) {
+        if (BuildConfig.DEBUG && !debugDestinationName.isNullOrBlank()) {
+            runCatching { HubDestination.valueOf(debugDestinationName) }
+                .onSuccess { destination = it }
+            onConsumeDebugDestination()
+        }
+    }
 
     // Safely pause/resume WebRTC camera when app goes to background (Home / phone call)
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -240,9 +270,39 @@ private fun PlayWithMyApp(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val isP2pConnected = p2pState == P2pConnectionState.CONNECTED
+    val isDebugCallPreview = BuildConfig.DEBUG && debugPreviewCall && !isP2pConnected
+    val showDockedCallPanel = isP2pConnected || isDebugCallPreview
+    DockedCallContainer(
+        showCallPanel = showDockedCallPanel,
+        callPanel = { isSidePanel ->
+            PlayWithMyTheme(hubSettings.theme) {
+                DockedCallPanel(
+                    peerName = if (isDebugCallPreview) "Anna (P2P)" else peerName,
+                    eglBaseContext = if (isDebugCallPreview) null else onlineViewModel.p2pManager.eglBase.eglBaseContext,
+                    remoteVideoTrack = if (isDebugCallPreview) null else remoteVideo,
+                    localVideoTrack = if (isDebugCallPreview) null else localVideo,
+                    remoteCameraEnabled = if (isDebugCallPreview) false else remoteCameraEnabled,
+                    micEnabled = if (isDebugCallPreview) debugPreviewMic else micEnabled,
+                    cameraEnabled = if (isDebugCallPreview) debugPreviewCamera else cameraEnabled,
+                    isSidePanel = isSidePanel,
+                    previewVideoPlaceholder = isDebugCallPreview,
+                    onToggleMic = {
+                        if (isDebugCallPreview) debugPreviewMic = !debugPreviewMic else toggleMic()
+                    },
+                    onToggleCamera = {
+                        if (isDebugCallPreview) debugPreviewCamera = !debugPreviewCamera else toggleCamera()
+                    },
+                    onDisconnect = {
+                        if (isDebugCallPreview) onDismissDebugPreviewCall() else onlineViewModel.disconnectP2p()
+                    }
+                )
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
         val onlineGame = activeOnlineGame
-        if (onlineGame != null && p2pState == P2pConnectionState.CONNECTED) {
+        if (onlineGame != null && isP2pConnected) {
             OnlineGameHost(
                 activeGame = onlineGame,
                 hubLanguage = hubSettings.language,
@@ -332,28 +392,6 @@ private fun PlayWithMyApp(
                     isPl = hubSettings.language == com.playwithmy.app.data.HubLanguage.PL,
                     hubTheme = hubSettings.theme,
                     onExitToHub = { destination = HubDestination.HUB }
-                )
-            }
-        }
-
-        // Fixed compact P2P Video/Audio PiP overlay in top-right corner whenever connected
-        if (p2pState == P2pConnectionState.CONNECTED) {
-            PlayWithMyTheme(hubSettings.theme) {
-                VideoPipOverlay(
-                    peerName = peerName,
-                    eglBaseContext = onlineViewModel.p2pManager.eglBase.eglBaseContext,
-                    remoteVideoTrack = remoteVideo,
-                    localVideoTrack = localVideo,
-                    remoteCameraEnabled = remoteCameraEnabled,
-                    micEnabled = micEnabled,
-                    cameraEnabled = cameraEnabled,
-                    onToggleMic = ::toggleMic,
-                    onToggleCamera = ::toggleCamera,
-                    onDisconnect = { onlineViewModel.disconnectP2p() },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 8.dp, end = 8.dp)
                 )
             }
         }

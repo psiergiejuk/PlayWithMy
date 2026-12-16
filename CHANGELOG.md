@@ -1,5 +1,10 @@
 # Changelog — PlayWithMy
 
+## v1.7 (2026-12-16)
+- **Wbudowany panel kamery i mikrofonu P2P:** zastąpiono pływającą nakładkę PiP zadokowanym panelem (`DockedCallContainer` + `DockedCallPanel`) — w pionie jako kompaktowy górny pasek, a w poziomie jako panel boczny po prawej stronie. Panel nie zasłania już przycisków w aplikacji do rysowania ani w pozostałych grach.
+- **Rysowanie — wypełnienie przestrzeni (wiaderko / flood-fill):** dodano narzędzie `Wypełnienie` (scanline flood-fill z tolerancją antyaliasingu i rasteryzacją w tle), w pełni zintegrowane z Cofnij/Ponów, wieloma stronami, eksportem PNG/PDF oraz synchronizacją P2P.
+- **Statki — automatyczne przełączanie plansz według tury:** w widoku pionowym plansza automatycznie przełącza się na **Radar wroga** podczas Twojej tury i na **Twoją flotę** podczas tury przeciwnika (z płynną animacją i podświetleniem aktywnej planszy).
+
 ## v1.6.1 (2026-12-16)
 - **Hotfix startu wersji Release:** wyłączono agresywną minifikację R8 (`isMinifyEnabled = false`), która w `v1.6` usuwała konstruktory `ViewModel`/`WorkManager`/`DataStore` wywoływane przez refleksję i powodowała natychmiastowe zamknięcie aplikacji przy uruchomieniu. Zachowano ten sam stały podpis kluczem `release` (aktualizacja nadpisuje `v1.6` bez utraty danych).
 

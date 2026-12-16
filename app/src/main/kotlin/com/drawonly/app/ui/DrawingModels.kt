@@ -13,6 +13,7 @@ import kotlin.math.sin
 enum class DrawTool {
     PEN,
     LINE,
+    FILL,
     TEXT,
     HIGHLIGHTER,
     ERASER

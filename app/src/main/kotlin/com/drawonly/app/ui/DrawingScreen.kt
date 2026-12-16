@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -76,6 +77,7 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,9 +92,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -104,6 +108,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -756,6 +761,12 @@ private fun DrawingToolsPanel(
             onClick = { onSelectTool(DrawTool.LINE) }
         )
         TooltipToolToggle(
+            tooltip = if (isPl) "Wypełnienie" else "Fill",
+            icon = Icons.Default.FormatColorFill,
+            selected = activeTool == DrawTool.FILL,
+            onClick = { onSelectTool(DrawTool.FILL) }
+        )
+        TooltipToolToggle(
             tooltip = if (isPl) "Tekst" else "Text",
             icon = Icons.Default.TextFields,
             selected = activeTool == DrawTool.TEXT,
@@ -920,7 +931,7 @@ private fun DrawingToolsPanel(
                         when (activeTool) {
                             DrawTool.ERASER -> Color(0xFF94A3B8)
                             DrawTool.HIGHLIGHTER -> Color(selectedColorArgb).copy(alpha = 0.45f)
-                            DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> Color(selectedColorArgb)
+                            DrawTool.PEN, DrawTool.LINE, DrawTool.FILL, DrawTool.TEXT -> Color(selectedColorArgb)
                         }
                     )
             )
@@ -963,10 +974,35 @@ private fun DrawingCanvas(
 
     var snappedStartVertex by remember { mutableStateOf<DrawPoint?>(null) }
     var snappedEndVertex by remember { mutableStateOf<DrawPoint?>(null) }
+    var measuredSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val hasFillStrokes = remember(strokes) { strokes.any { it.tool == DrawTool.FILL } }
+    var rasterizedBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(strokes, measuredSizePx, hasFillStrokes) {
+        if (!hasFillStrokes || measuredSizePx.width <= 0 || measuredSizePx.height <= 0) {
+            rasterizedBitmap = null
+            return@LaunchedEffect
+        }
+        val maxDim = 960f
+        val w = measuredSizePx.width.toFloat()
+        val h = measuredSizePx.height.toFloat()
+        val scale = (maxDim / maxOf(w, h)).coerceAtMost(1f)
+        val bmpW = (w * scale).roundToInt().coerceAtLeast(1)
+        val bmpH = (h * scale).roundToInt().coerceAtLeast(1)
+        val rendered = withContext(Dispatchers.Default) {
+            DrawingRasterizer.renderStrokesToBitmap(bmpW, bmpH, strokes).asImageBitmap()
+        }
+        rasterizedBitmap = rendered
+    }
 
     Canvas(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { sz ->
+                if (sz.width > 0 && sz.height > 0) {
+                    measuredSizePx = sz
+                }
+            }
             .clipToBounds()
             .pointerInput(activeTool, lineAngleSnap, snapToPoints, selectedColorArgb, brushSizeRatio) {
                 awaitEachGesture {
@@ -977,7 +1013,7 @@ private fun DrawingCanvas(
                     val effectiveWidth = when (activeTool) {
                         DrawTool.ERASER -> (brushSizeRatio * 1.9f).coerceAtMost(0.08f)
                         DrawTool.HIGHLIGHTER -> (brushSizeRatio * 2.2f).coerceAtMost(0.09f)
-                        DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> brushSizeRatio
+                        DrawTool.PEN, DrawTool.LINE, DrawTool.FILL, DrawTool.TEXT -> brushSizeRatio
                     }
 
                     fun toNorm(pos: Offset): DrawPoint = screenToNormalizedCanvas(
@@ -995,7 +1031,7 @@ private fun DrawingCanvas(
                     var prevMultiCentroid: Offset? = null
                     var prevMultiDist: Float? = null
 
-                    if (activeTool == DrawTool.TEXT) {
+                    if (activeTool == DrawTool.TEXT || activeTool == DrawTool.FILL) {
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
@@ -1021,7 +1057,19 @@ private fun DrawingCanvas(
                             }
                         }
                         if (!isMultiTouchZoom) {
-                            latestOnRequestText(rawStartPt)
+                            if (activeTool == DrawTool.TEXT) {
+                                latestOnRequestText(rawStartPt)
+                            } else {
+                                onStrokeFinished(
+                                    DrawStroke(
+                                        id = strokeId,
+                                        tool = DrawTool.FILL,
+                                        colorArgb = selectedColorArgb,
+                                        widthRatio = effectiveWidth,
+                                        points = listOf(rawStartPt)
+                                    )
+                                )
+                            }
                         }
                         return@awaitEachGesture
                     }
@@ -1193,8 +1241,20 @@ private fun DrawingCanvas(
                 }
             }
 
-            for (stroke in strokes) {
-                drawSingleStroke(stroke)
+            val raster = rasterizedBitmap
+            if (hasFillStrokes && raster != null) {
+                drawImage(
+                    image = raster,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(
+                        width = size.width.roundToInt().coerceAtLeast(1),
+                        height = size.height.roundToInt().coerceAtLeast(1)
+                    )
+                )
+            } else {
+                for (stroke in strokes) {
+                    drawSingleStroke(stroke)
+                }
             }
 
             // Vector-editor vertex handles on existing straight-line endpoints when Line + Snap is active
@@ -1250,7 +1310,7 @@ private fun DrawingCanvas(
 }
 
 private fun DrawScope.drawSingleStroke(stroke: DrawStroke) {
-    if (stroke.points.isEmpty()) return
+    if (stroke.points.isEmpty() || stroke.tool == DrawTool.FILL) return
     val baseDim = minOf(size.width, size.height)
 
     if (stroke.tool == DrawTool.TEXT) {
@@ -1278,7 +1338,7 @@ private fun DrawScope.drawSingleStroke(stroke: DrawStroke) {
     val strokeColor = when (stroke.tool) {
         DrawTool.ERASER -> CanvasPaperColor
         DrawTool.HIGHLIGHTER -> Color(stroke.colorArgb).copy(alpha = 0.34f)
-        DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT -> Color(stroke.colorArgb)
+        DrawTool.PEN, DrawTool.LINE, DrawTool.TEXT, DrawTool.FILL -> Color(stroke.colorArgb)
     }
 
     if (stroke.points.size == 1) {
