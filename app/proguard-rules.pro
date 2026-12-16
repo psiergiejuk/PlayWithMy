@@ -17,3 +17,9 @@
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -dontwarn kotlinx.coroutines.**
+
+# ViewModels, Workers & DataStore (instantiated via reflection)
+-keep class * extends androidx.lifecycle.ViewModel { <init>(...); }
+-keep class * extends androidx.lifecycle.AndroidViewModel { <init>(...); }
+-keep class * extends androidx.work.ListenableWorker { <init>(...); }
+-keep class androidx.datastore.** { *; }

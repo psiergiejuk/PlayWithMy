@@ -1,5 +1,8 @@
 # Changelog — PlayWithMy
 
+## v1.6.1 (2026-12-16)
+- **Hotfix startu wersji Release:** wyłączono agresywną minifikację R8 (`isMinifyEnabled = false`), która w `v1.6` usuwała konstruktory `ViewModel`/`WorkManager`/`DataStore` wywoływane przez refleksję i powodowała natychmiastowe zamknięcie aplikacji przy uruchomieniu. Zachowano ten sam stały podpis kluczem `release` (aktualizacja nadpisuje `v1.6` bez utraty danych).
+
 ## v1.6 (2026-12-16)
 - **Stały podpis Release APK na GitHub Actions:** każde wydanie z GitHub Releases jest teraz podpisywane tym samym stałym kluczem (`release`), dzięki czemu przyszłe aktualizacje instalują się płynnie bez odinstalowywania aplikacji i bez utraty danych/czatów/profilu.
 - **Mniejszy rozmiar APK (`assembleRelease` + R8):** dodane reguły ProGuard/R8 dla WebRTC i OkHttp — lżejszy i szybszy pakiet instalacyjny.
