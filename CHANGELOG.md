@@ -1,5 +1,9 @@
 # Changelog — PlayWithMy
 
+## v1.5.1 (2026-12-16)
+- **Stały podpis Release APK na GitHub Actions:** każde wydanie z GitHub Releases jest teraz podpisywane tym samym stałym kluczem (`release`), dzięki czemu przyszłe aktualizacje instalują się płynnie bez odinstalowywania aplikacji i bez utraty danych/czatów/profilu.
+- **Mniejszy rozmiar APK (`assembleRelease` + R8):** dodane reguły ProGuard/R8 dla WebRTC i OkHttp — lżejszy i szybszy pakiet instalacyjny.
+
 ## v1.5 (2026-12-16)
 - **Nowa gra — Kółko i Krzyżyk (Tic-Tac-Toe):** tryb z komputerem (4 poziomy AI, na Ekspercie niepokonany Minimax alpha-beta), 2 graczy lokalnie, licznik wyników, podświetlenie linii wygrywającej, Cofnij oraz tryb **Online P2P** (`1 vs 1` i `Razem vs CPU`).
 - **Nowa gra — Statki (Battleship):** plansza 10×10 z klasyczną polską flotą bez stykania się statków, losowanie i ręczne rozstawianie, automatyczne oznaczanie wody wokół zatopionego statku, dodatkowy strzał po trafieniu, 4 poziomy AI (do mapy prawdopodobieństwa na Ekspercie) oraz tryb **Online P2P `1 vs 1`**.

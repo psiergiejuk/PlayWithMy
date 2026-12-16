@@ -355,7 +355,7 @@ class P2pChatSyncManager(
         return dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
     }
 
-    private fun handleIncomingPacket(peerId: String, json: JSONObject) {
+    internal fun handleIncomingPacket(peerId: String, json: JSONObject) {
         when (json.optString("type")) {
             "chat_msg" -> {
                 val id = json.optString("id")
