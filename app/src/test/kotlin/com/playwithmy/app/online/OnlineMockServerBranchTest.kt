@@ -163,6 +163,21 @@ class OnlineMockServerBranchTest {
         }
     }
 
+    private suspend fun awaitUntil(
+        message: String,
+        timeoutMs: Long = 5_000L,
+        condition: () -> Boolean
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) return
+            delay(20L)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(message, condition())
+    }
+
     @Test
     fun onlineViewModelFullLifecycleAndErrorBranchesWithMockServer() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
@@ -173,56 +188,75 @@ class OnlineMockServerBranchTest {
         registerCode = 400
         vm.register("Ania")
         vm.register("Ania") // busy guard
-        drainMain(15)
-        assertNotNull(vm.statusMessage.value)
+        awaitUntil("Expected statusMessage after register 400 (got=${vm.statusMessage.value}, busy=${vm.isBusy.value})") {
+            !vm.isBusy.value && vm.statusMessage.value != null
+        }
 
         // Register success -> PENDING -> refreshAll -> APPROVED
         registerCode = 201
         meStatus = "APPROVED"
         meStatusCode = 200
         vm.register("Ania")
-        drainMain(20)
-        assertEquals("ME1234", vm.profile.value.userId)
+        awaitUntil("Expected registered ME1234 profile (got=${vm.profile.value.userId}, busy=${vm.isBusy.value})") {
+            !vm.isBusy.value && vm.profile.value.userId == "ME1234"
+        }
 
         vm.refreshAll()
-        drainMain(25)
-        assertEquals("APPROVED", vm.profile.value.status)
-        assertTrue(vm.friends.value.isNotEmpty())
-        assertTrue(vm.incomingInvites.value.isNotEmpty())
+        awaitUntil(
+            "Expected APPROVED profile with friends and invites " +
+                "(status=${vm.profile.value.status}, friends=${vm.friends.value.size}, " +
+                "invites=${vm.incomingInvites.value.size}, err=${vm.statusMessage.value})"
+        ) {
+            !vm.isBusy.value &&
+                vm.profile.value.status == "APPROVED" &&
+                vm.friends.value.isNotEmpty() &&
+                vm.incomingInvites.value.isNotEmpty()
+        }
 
         // Add friend error + success + blank guard
         vm.addFriend("  ")
         addFriendCode = 404
         vm.addFriend("NOPE99")
-        drainMain(15)
+        awaitUntil("Expected error status after addFriend 404") {
+            !vm.isBusy.value && vm.statusMessage.value != null
+        }
         addFriendCode = 201
         vm.addFriend("FR0002")
-        drainMain(20)
+        awaitUntil("Expected addFriend FR0002 to finish") { !vm.isBusy.value }
 
         // Send invite error + success + double-tap guard
         val friend = FriendDto("FR0001", "Kasia", online = true, avatarVersion = 1, pendingMessages = 0)
         sendInviteCode = 403
         vm.sendInvite(friend)
-        drainMain(15)
+        awaitUntil("Expected error status after sendInvite 403") {
+            !vm.isBusy.value && vm.statusMessage.value != null
+        }
         sendInviteCode = 201
         vm.sendInvite(friend)
         vm.sendInvite(friend) // double-tap guard
-        drainMain(20)
+        awaitUntil("Expected outgoingInvite after sendInvite 201") {
+            !vm.isBusy.value && vm.outgoingInvite.value != null
+        }
 
         // Decline invite & accept invite error
         val inv = InviteDto("inv-99", "FR0001", "Kasia", "ME1234", "PENDING", 90)
         vm.declineInvite(inv)
-        drainMain(15)
+        awaitUntil("Expected inv-99 removed after declineInvite") {
+            vm.incomingInvites.value.none { it.inviteId == "inv-99" }
+        }
         acceptInviteCode = 410
         vm.acceptInvite(inv)
-        drainMain(15)
+        awaitUntil("Expected error status after acceptInvite 410") {
+            !vm.isBusy.value && vm.statusMessage.value != null
+        }
 
         // Open chat, send blank & valid text, close chat
         vm.openChat("FR0001")
         vm.sendChatText("FR0001", "   ")
         vm.sendChatText("FR0001", "Cześć Kasia!")
-        drainMain(15)
-        assertTrue(LocalOnlineDb.getInstance(app).getMessagesForPeer("FR0001").isNotEmpty())
+        awaitUntil("Expected chat message persisted for FR0001") {
+            LocalOnlineDb.getInstance(app).getMessagesForPeer("FR0001").isNotEmpty()
+        }
         vm.closeChat()
 
         // Record game result & toggle active bg sync
@@ -248,19 +282,23 @@ class OnlineMockServerBranchTest {
 
         // Remove friend cleans pending outgoing
         vm.removeFriend("FR0001")
-        drainMain(15)
+        awaitUntil("Expected FR0001 removed from friends list") {
+            vm.friends.value.none { it.userId == "FR0001" }
+        }
 
         // HTTP 403 on refreshAll -> handleAccountBlocked
         meStatusCode = 403
         vm.refreshAll()
-        drainMain(20)
-        assertTrue(vm.statusMessage.value?.contains("zablokowane", ignoreCase = true) == true)
+        awaitUntil("Expected blocked message (got=${vm.statusMessage.value}, busy=${vm.isBusy.value})") {
+            !vm.isBusy.value && vm.statusMessage.value?.contains("zablokowane", ignoreCase = true) == true
+        }
 
         // HTTP 401 on refreshAll -> handleAccountRemovedOrInvalid
         meStatusCode = 401
         vm.refreshAll()
-        drainMain(20)
-        assertTrue(vm.statusMessage.value?.contains("usunięte", ignoreCase = true) == true)
+        awaitUntil("Expected removed message (got=${vm.statusMessage.value}, busy=${vm.isBusy.value})") {
+            !vm.isBusy.value && vm.statusMessage.value?.contains("usunięte", ignoreCase = true) == true
+        }
     }
 
     @Test
