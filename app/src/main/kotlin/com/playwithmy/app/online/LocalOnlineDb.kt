@@ -24,7 +24,8 @@ data class ChatMessageEntity(
     val fileSize: Long = 0L,
     val timestamp: Long = System.currentTimeMillis(),
     val status: ChatDeliveryStatus = ChatDeliveryStatus.PENDING,
-    val isRead: Boolean = true
+    val isRead: Boolean = true,
+    val seq: Long = 0L
 )
 
 data class ChatPeerSummary(
@@ -63,7 +64,7 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
     context.applicationContext,
     "playwithmy_online.db",
     null,
-    1
+    DB_VERSION
 ) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -80,12 +81,27 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
                 file_size INTEGER NOT NULL DEFAULT 0,
                 timestamp INTEGER NOT NULL,
                 status TEXT NOT NULL,
-                is_read INTEGER NOT NULL DEFAULT 1
+                is_read INTEGER NOT NULL DEFAULT 1,
+                seq INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_peer_time ON chat_messages(peer_id, timestamp)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_peer_order ON chat_messages(peer_id, seq, timestamp, id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_peer_status ON chat_messages(peer_id, direction, status)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_sync_state (
+                peer_id TEXT PRIMARY KEY,
+                last_out_seq INTEGER NOT NULL DEFAULT 0,
+                last_in_seq INTEGER NOT NULL DEFAULT 0,
+                last_notified_seq INTEGER NOT NULL DEFAULT 0,
+                last_notified_count INTEGER NOT NULL DEFAULT 0,
+                last_acked_seq INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
 
         db.execSQL(
             """
@@ -115,15 +131,35 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_peer_order ON chat_messages(peer_id, seq, timestamp, id)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS chat_sync_state (
+                    peer_id TEXT PRIMARY KEY,
+                    last_out_seq INTEGER NOT NULL DEFAULT 0,
+                    last_in_seq INTEGER NOT NULL DEFAULT 0,
+                    last_notified_seq INTEGER NOT NULL DEFAULT 0,
+                    last_notified_count INTEGER NOT NULL DEFAULT 0,
+                    last_acked_seq INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+        }
+    }
 
     // --- Chat Messages ---
 
     @Synchronized
-    fun insertOrIgnoreMessage(msg: ChatMessageEntity) {
+    fun insertOrIgnoreMessage(msg: ChatMessageEntity): Boolean {
+        val peer = msg.peerId.uppercase()
         val values = ContentValues().apply {
             put("id", msg.id)
-            put("peer_id", msg.peerId.uppercase())
+            put("peer_id", peer)
             put("direction", msg.direction.name)
             put("msg_type", msg.type.name)
             put("text_content", msg.text)
@@ -134,8 +170,155 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
             put("timestamp", msg.timestamp)
             put("status", msg.status.name)
             put("is_read", if (msg.isRead) 1 else 0)
+            put("seq", msg.seq)
         }
-        writableDatabase.insertWithOnConflict("chat_messages", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        val rowId = writableDatabase.insertWithOnConflict("chat_messages", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        val effectiveSeq = if (msg.seq > 0L) msg.seq else msg.timestamp
+        if (rowId != -1L && effectiveSeq > 0L) {
+            ensureSyncStateRowLocked(peer)
+            val col = if (msg.direction == ChatDirection.OUT) "last_out_seq" else "last_in_seq"
+            writableDatabase.execSQL(
+                "UPDATE chat_sync_state SET $col = MAX($col, ?) WHERE peer_id = ?",
+                arrayOf(effectiveSeq, peer)
+            )
+        }
+        return rowId != -1L
+    }
+
+    @Synchronized
+    fun hasMessage(messageId: String): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM chat_messages WHERE id = ? LIMIT 1",
+            arrayOf(messageId)
+        ).use { c -> return c.moveToFirst() }
+    }
+
+    @Synchronized
+    fun hasAllMessages(messageIds: Collection<String>): Boolean {
+        if (messageIds.isEmpty()) return true
+        for (id in messageIds) {
+            if (!hasMessage(id)) return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun nextOutgoingSeq(peerId: String, nowMs: Long = System.currentTimeMillis()): Long {
+        val peer = peerId.uppercase()
+        ensureSyncStateRowLocked(peer)
+        var maxKnown = 0L
+        readableDatabase.rawQuery(
+            "SELECT MAX(last_out_seq, last_in_seq) FROM chat_sync_state WHERE peer_id = ?",
+            arrayOf(peer)
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                maxKnown = c.getLong(0)
+            }
+        }
+        // Also respect legacy messages created before chat_sync_state existed (seq == 0)
+        readableDatabase.rawQuery(
+            "SELECT MAX(CASE WHEN seq > 0 THEN seq ELSE timestamp END) FROM chat_messages WHERE peer_id = ?",
+            arrayOf(peer)
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) {
+                maxKnown = maxOf(maxKnown, c.getLong(0))
+            }
+        }
+        val next = maxOf(nowMs, maxKnown + 1L)
+        writableDatabase.execSQL(
+            "UPDATE chat_sync_state SET last_out_seq = MAX(last_out_seq, ?) WHERE peer_id = ?",
+            arrayOf(next, peer)
+        )
+        return next
+    }
+
+    @Synchronized
+    fun getLastOutgoingSeq(peerId: String): Long {
+        val peer = peerId.uppercase()
+        readableDatabase.rawQuery(
+            "SELECT last_out_seq FROM chat_sync_state WHERE peer_id = ?",
+            arrayOf(peer)
+        ).use { c ->
+            if (c.moveToFirst()) return c.getLong(0)
+        }
+        return 0L
+    }
+
+    @Synchronized
+    fun getUnreadCount(peerId: String): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM chat_messages WHERE peer_id = ? AND direction = ? AND is_read = 0",
+            arrayOf(peerId.uppercase(), ChatDirection.IN.name)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    @Synchronized
+    fun shouldNotifyPendingFlag(peerId: String, latestSeq: Long, pendingCount: Int): Boolean {
+        if (pendingCount <= 0) return false
+        val peer = peerId.uppercase()
+        readableDatabase.rawQuery(
+            "SELECT last_notified_seq, last_notified_count, last_acked_seq, last_in_seq FROM chat_sync_state WHERE peer_id = ?",
+            arrayOf(peer)
+        ).use { c ->
+            if (!c.moveToFirst()) return true
+            val lastNotifiedSeq = c.getLong(0)
+            val lastNotifiedCount = c.getInt(1)
+            val lastAckedSeq = c.getLong(2)
+            val lastInSeq = c.getLong(3)
+            if (latestSeq > 0L) {
+                if (latestSeq <= lastAckedSeq) return false
+                if (latestSeq <= lastInSeq) return false
+                if (latestSeq <= lastNotifiedSeq) return false
+                return true
+            }
+            return pendingCount > lastNotifiedCount
+        }
+    }
+
+    @Synchronized
+    fun markPendingFlagNotified(peerId: String, latestSeq: Long, pendingCount: Int) {
+        val peer = peerId.uppercase()
+        ensureSyncStateRowLocked(peer)
+        if (latestSeq > 0L) {
+            writableDatabase.execSQL(
+                "UPDATE chat_sync_state SET last_notified_seq = MAX(last_notified_seq, ?), last_notified_count = ? WHERE peer_id = ?",
+                arrayOf(latestSeq, pendingCount, peer)
+            )
+        } else {
+            writableDatabase.execSQL(
+                "UPDATE chat_sync_state SET last_notified_count = MAX(last_notified_count, ?) WHERE peer_id = ?",
+                arrayOf(pendingCount, peer)
+            )
+        }
+    }
+
+    @Synchronized
+    fun markPeerServerAcked(peerId: String, ackedSeq: Long) {
+        val peer = peerId.uppercase()
+        ensureSyncStateRowLocked(peer)
+        writableDatabase.execSQL(
+            "UPDATE chat_sync_state SET last_acked_seq = MAX(last_acked_seq, ?), last_notified_count = 0 WHERE peer_id = ?",
+            arrayOf(ackedSeq, peer)
+        )
+    }
+
+    @Synchronized
+    fun markPeerServerCleared(peerId: String) {
+        val peer = peerId.uppercase()
+        ensureSyncStateRowLocked(peer)
+        writableDatabase.execSQL(
+            "UPDATE chat_sync_state SET last_notified_count = 0 WHERE peer_id = ?",
+            arrayOf(peer)
+        )
+    }
+
+    private fun ensureSyncStateRowLocked(peerId: String) {
+        writableDatabase.execSQL(
+            "INSERT OR IGNORE INTO chat_sync_state (peer_id) VALUES (?)",
+            arrayOf(peerId.uppercase())
+        )
     }
 
     @Synchronized
@@ -158,28 +341,24 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
     @Synchronized
     fun getMessagesForPeer(peerId: String, limit: Int = 200): List<ChatMessageEntity> {
         val list = mutableListOf<ChatMessageEntity>()
+        val safeLimit = limit.coerceAtLeast(1)
         readableDatabase.rawQuery(
-            "SELECT id, peer_id, direction, msg_type, text_content, local_path, file_name, mime_type, file_size, timestamp, status, is_read " +
-                "FROM chat_messages WHERE peer_id = ? ORDER BY timestamp ASC LIMIT ?",
-            arrayOf(peerId.uppercase(), limit.toString())
+            """
+            SELECT id, peer_id, direction, msg_type, text_content, local_path, file_name, mime_type, file_size, timestamp, status, is_read, seq
+            FROM (
+                SELECT id, peer_id, direction, msg_type, text_content, local_path, file_name, mime_type, file_size, timestamp, status, is_read, seq,
+                       CASE WHEN seq > 0 THEN seq ELSE timestamp END AS sort_key
+                FROM chat_messages
+                WHERE peer_id = ?
+                ORDER BY sort_key DESC, timestamp DESC, id DESC
+                LIMIT ?
+            )
+            ORDER BY sort_key ASC, timestamp ASC, id ASC
+            """.trimIndent(),
+            arrayOf(peerId.uppercase(), safeLimit.toString())
         ).use { c ->
             while (c.moveToNext()) {
-                list.add(
-                    ChatMessageEntity(
-                        id = c.getString(0),
-                        peerId = c.getString(1),
-                        direction = ChatDirection.valueOf(c.getString(2)),
-                        type = ChatMessageType.valueOf(c.getString(3)),
-                        text = c.getString(4),
-                        localPath = c.getString(5),
-                        fileName = c.getString(6),
-                        mimeType = c.getString(7),
-                        fileSize = c.getLong(8),
-                        timestamp = c.getLong(9),
-                        status = ChatDeliveryStatus.valueOf(c.getString(10)),
-                        isRead = c.getInt(11) != 0
-                    )
-                )
+                list.add(readChatMessageRow(c))
             }
         }
         return list
@@ -189,39 +368,74 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
     fun getPendingOutgoing(peerId: String): List<ChatMessageEntity> {
         val list = mutableListOf<ChatMessageEntity>()
         readableDatabase.rawQuery(
-            "SELECT id, peer_id, direction, msg_type, text_content, local_path, file_name, mime_type, file_size, timestamp, status, is_read " +
-                "FROM chat_messages WHERE peer_id = ? AND direction = ? AND status = ? ORDER BY timestamp ASC",
+            "SELECT id, peer_id, direction, msg_type, text_content, local_path, file_name, mime_type, file_size, timestamp, status, is_read, seq " +
+                "FROM chat_messages WHERE peer_id = ? AND direction = ? AND status = ? " +
+                "ORDER BY (CASE WHEN seq > 0 THEN seq ELSE timestamp END) ASC, timestamp ASC, id ASC",
             arrayOf(peerId.uppercase(), ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
         ).use { c ->
             while (c.moveToNext()) {
-                list.add(
-                    ChatMessageEntity(
-                        id = c.getString(0),
-                        peerId = c.getString(1),
-                        direction = ChatDirection.valueOf(c.getString(2)),
-                        type = ChatMessageType.valueOf(c.getString(3)),
-                        text = c.getString(4),
-                        localPath = c.getString(5),
-                        fileName = c.getString(6),
-                        mimeType = c.getString(7),
-                        fileSize = c.getLong(8),
-                        timestamp = c.getLong(9),
-                        status = ChatDeliveryStatus.valueOf(c.getString(10)),
-                        isRead = c.getInt(11) != 0
-                    )
-                )
+                list.add(readChatMessageRow(c))
             }
         }
         return list
     }
 
+    private fun readChatMessageRow(c: android.database.Cursor): ChatMessageEntity =
+        ChatMessageEntity(
+            id = c.getString(0),
+            peerId = c.getString(1),
+            direction = ChatDirection.valueOf(c.getString(2)),
+            type = ChatMessageType.valueOf(c.getString(3)),
+            text = c.getString(4),
+            localPath = c.getString(5),
+            fileName = c.getString(6),
+            mimeType = c.getString(7),
+            fileSize = c.getLong(8),
+            timestamp = c.getLong(9),
+            status = ChatDeliveryStatus.valueOf(c.getString(10)),
+            isRead = c.getInt(11) != 0,
+            seq = c.getLong(12)
+        )
+
     @Synchronized
     fun deletePendingOutgoingForPeer(peerId: String) {
+        val peer = peerId.uppercase()
+        val mediaPaths = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT local_path FROM chat_messages WHERE peer_id = ? AND direction = ? AND status = ? AND local_path IS NOT NULL",
+            arrayOf(peer, ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+        ).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let(mediaPaths::add)
+            }
+        }
         writableDatabase.delete(
             "chat_messages",
             "peer_id = ? AND direction = ? AND status = ?",
-            arrayOf(peerId.uppercase(), ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+            arrayOf(peer, ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
         )
+        writableDatabase.delete("chat_sync_state", "peer_id = ?", arrayOf(peer))
+        mediaPaths.forEach { path -> runCatching { File(path).delete() } }
+    }
+
+    @Synchronized
+    fun deleteAllPendingOutgoing() {
+        val mediaPaths = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT local_path FROM chat_messages WHERE direction = ? AND status = ? AND local_path IS NOT NULL",
+            arrayOf(ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+        ).use { c ->
+            while (c.moveToNext()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let(mediaPaths::add)
+            }
+        }
+        writableDatabase.delete(
+            "chat_messages",
+            "direction = ? AND status = ?",
+            arrayOf(ChatDirection.OUT.name, ChatDeliveryStatus.PENDING.name)
+        )
+        writableDatabase.delete("chat_sync_state", null, null)
+        mediaPaths.forEach { path -> runCatching { File(path).delete() } }
     }
 
     @Synchronized
@@ -257,15 +471,19 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
     fun getChatSummaries(): Map<String, ChatPeerSummary> {
         val map = mutableMapOf<String, ChatPeerSummary>()
         val db = readableDatabase
+        // Compatible with SQLite 3.18+ (Android API 26+): deterministic single latest row per peer
         db.rawQuery(
             """
             SELECT m.peer_id, m.text_content, m.msg_type, m.timestamp,
                    (SELECT COUNT(*) FROM chat_messages u WHERE u.peer_id = m.peer_id AND u.direction = 'IN' AND u.is_read = 0) AS unread_cnt,
                    (SELECT COUNT(*) FROM chat_messages p WHERE p.peer_id = m.peer_id AND p.direction = 'OUT' AND p.status = 'PENDING') AS pend_cnt
             FROM chat_messages m
-            INNER JOIN (
-                SELECT peer_id, MAX(timestamp) AS max_ts FROM chat_messages GROUP BY peer_id
-            ) latest ON m.peer_id = latest.peer_id AND m.timestamp = latest.max_ts
+            WHERE m.id = (
+                SELECT m2.id FROM chat_messages m2
+                WHERE m2.peer_id = m.peer_id
+                ORDER BY (CASE WHEN m2.seq > 0 THEN m2.seq ELSE m2.timestamp END) DESC, m2.timestamp DESC, m2.id DESC
+                LIMIT 1
+            )
             """.trimIndent(),
             null
         ).use { c ->
@@ -387,6 +605,8 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
         File(context.applicationContext.filesDir, "chat_media").apply { mkdirs() }
 
     companion object {
+        private const val DB_VERSION = 2
+
         @Volatile
         private var instance: LocalOnlineDb? = null
 

@@ -690,3 +690,215 @@ def test_server_extra_edge_branches(client: TestClient, tmp_path, monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client(raise_err=True))
     assert asyncio.run(server_push.send_invite_push("tok", "A", "inv1", 120)) is False
+
+
+def test_chat_seq_watermark_prevents_ghost_flags_and_partial_ack_loss(client: TestClient):
+    u1 = _create_approved_user(client, "SeqSender")
+    u2 = _create_approved_user(client, "SeqRecv")
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
+
+    with client.websocket_connect(f"/ws/user?token={u2['auth_token']}") as ws_u2:
+        # 1. Notify batch seq=100 (count=2)
+        r1 = client.post(
+            "/api/chat/notify",
+            headers=auth_header(u1["auth_token"]),
+            json={"to_user_id": u2["user_id"], "count": 2, "latest_seq": 100},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["pending_count"] == 2
+        ev = ws_u2.receive_json()
+        assert ev["type"] == "chat_pending"
+        assert ev["latest_seq"] == 100
+        assert ev["pending_count"] == 2
+
+        # 2. Retry same seq=100 -> idempotent (count stays 2, no duplicate WS event)
+        r_retry = client.post(
+            "/api/chat/notify",
+            headers=auth_header(u1["auth_token"]),
+            json={"to_user_id": u2["user_id"], "count": 2, "latest_seq": 100},
+        )
+        assert r_retry.status_code == 200
+        assert r_retry.json()["pending_count"] == 2
+
+        # 3. Older seq=90 arriving out of order -> ignored as stale
+        r_stale = client.post(
+            "/api/chat/notify",
+            headers=auth_header(u1["auth_token"]),
+            json={"to_user_id": u2["user_id"], "count": 1, "latest_seq": 90},
+        )
+        assert r_stale.status_code == 200
+        assert r_stale.json()["status"] == "stale"
+        assert r_stale.json()["pending_count"] == 2
+
+        # 4. Newer message seq=200 arrives before ack(through_seq=100)
+        r2 = client.post(
+            "/api/chat/notify",
+            headers=auth_header(u1["auth_token"]),
+            json={"to_user_id": u2["user_id"], "count": 1, "latest_seq": 200},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["pending_count"] == 1
+        ev2 = ws_u2.receive_json()
+        assert ev2["type"] == "chat_pending"
+        assert ev2["latest_seq"] == 200
+
+        # 5. Ack through_seq=100 must NOT wipe out newer seq=200 flag
+        ack_partial = client.post(
+            "/api/chat/ack",
+            headers=auth_header(u2["auth_token"]),
+            json={"from_user_id": u1["user_id"], "through_seq": 100},
+        )
+        assert ack_partial.status_code == 200
+        assert ack_partial.json()["status"] == "partial"
+        assert ack_partial.json()["pending_count"] == 1
+        pending = client.get("/api/chat/pending", headers=auth_header(u2["auth_token"])).json()
+        assert len(pending) == 1
+        assert pending[0]["latest_seq"] == 200
+
+        # 6. Ack through_seq=200 clears flag completely & emits chat_acked
+        ack_done = client.post(
+            "/api/chat/ack",
+            headers=auth_header(u2["auth_token"]),
+            json={"from_user_id": u1["user_id"], "through_seq": 200},
+        )
+        assert ack_done.status_code == 200
+        assert ack_done.json()["status"] == "cleared"
+        assert ack_done.json()["pending_count"] == 0
+        ev_ack = ws_u2.receive_json()
+        assert ev_ack["type"] == "chat_acked"
+        assert ev_ack["from_user_id"] == u1["user_id"]
+        assert client.get("/api/chat/pending", headers=auth_header(u2["auth_token"])).json() == []
+        friends = client.get("/api/friends", headers=auth_header(u2["auth_token"])).json()
+        assert friends[0]["pending_messages"] == 0
+        assert friends[0]["pending_seq"] == 0
+
+        # 7. Delayed notify for seq=200 arriving AFTER ack must NOT resurrect a ghost flag
+        r_ghost = client.post(
+            "/api/chat/notify",
+            headers=auth_header(u1["auth_token"]),
+            json={"to_user_id": u2["user_id"], "count": 1, "latest_seq": 200},
+        )
+        assert r_ghost.status_code == 200
+        assert r_ghost.json()["status"] == "already_acked"
+        assert r_ghost.json()["pending_count"] == 0
+        assert client.get("/api/chat/pending", headers=auth_header(u2["auth_token"])).json() == []
+
+    # 8. Ack arriving BEFORE delayed notify (watermark row created preemptively)
+    r_pre_ack = client.post(
+        "/api/chat/ack",
+        headers=auth_header(u1["auth_token"]),
+        json={"from_user_id": u2["user_id"], "through_seq": 500},
+    )
+    assert r_pre_ack.json()["status"] == "cleared"
+    r_late = client.post(
+        "/api/chat/notify",
+        headers=auth_header(u2["auth_token"]),
+        json={"to_user_id": u1["user_id"], "count": 1, "latest_seq": 500},
+    )
+    assert r_late.json()["status"] == "already_acked"
+    assert client.get("/api/chat/pending", headers=auth_header(u1["auth_token"])).json() == []
+
+
+def test_server_hardening_cleanup_validation_and_ws_disconnect(client: TestClient, tmp_path):
+    import asyncio
+    from sqlalchemy import inspect, text
+    from starlette.websockets import WebSocketDisconnect
+    from app.realtime import RealtimeManager
+
+    u1 = _create_approved_user(client, "HardA")
+    u2 = _create_approved_user(client, "HardB")
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
+
+    # Invalid base64 avatar rejected
+    assert client.put("/api/me/avatar", headers=auth_header(u1["auth_token"]), json={"avatar_b64": "!!!not-b64!!!"}).status_code == 400
+    # Self-notify rejected
+    assert client.post("/api/chat/notify", headers=auth_header(u1["auth_token"]), json={"to_user_id": u1["user_id"]}).status_code == 400
+
+    # Non-canonical chat-signal room rejected
+    non_canonical = f"chat:{max(u1['user_id'], u2['user_id'])}:{min(u1['user_id'], u2['user_id'])}"
+    if u1["user_id"] != u2["user_id"]:
+        with pytest.raises(WebSocketDisconnect) as exc_nc:
+            with client.websocket_connect(f"/ws/chat-signal/{non_canonical}?token={u1['auth_token']}") as ws:
+                ws.receive_text()
+        assert exc_nc.value.code == 4403
+
+    # Removing friend deletes pending chat flags and expires pending invites
+    client.post("/api/chat/notify", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"], "count": 3, "latest_seq": 77})
+    client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]})
+    assert len(client.get("/api/chat/pending", headers=auth_header(u2["auth_token"])).json()) == 1
+    assert len(client.get("/api/invites/incoming", headers=auth_header(u2["auth_token"])).json()) == 1
+    assert client.delete(f"/api/friends/{u2['user_id']}", headers=auth_header(u1["auth_token"])).status_code == 200
+    assert client.get("/api/chat/pending", headers=auth_header(u2["auth_token"])).json() == []
+    assert client.get("/api/invites/incoming", headers=auth_header(u2["auth_token"])).json() == []
+
+    # Re-add friend, expire invite, decline returns 410
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
+    inv = client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).json()
+    db = server_models.SessionLocal()
+    try:
+        row = db.get(server_models.Invite, inv["invite_id"])
+        row.expires_at = server_models.utc_now() - timedelta(seconds=10)
+        db.commit()
+    finally:
+        db.close()
+    assert client.post(f"/api/invites/{inv['invite_id']}/decline", headers=auth_header(u2["auth_token"])).status_code == 410
+
+    # Block u2 -> notify & sync-request return 404
+    client.post(f"/admin/users/{u2['user_id']}/block", auth=("admin", "secret"))
+    assert client.post("/api/chat/notify", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).status_code == 404
+    assert client.post("/api/chat/sync-request", headers=auth_header(u1["auth_token"]), json={"peer_user_id": u2["user_id"]}).status_code == 404
+
+    # disconnect_user_signal_rooms and dead relay cleanup
+    class DummyWs:
+        def __init__(self, fail_send=False):
+            self.fail_send = fail_send
+            self.closed = False
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, data):
+            if self.fail_send:
+                raise RuntimeError("dead")
+
+        async def close(self, code=1000):
+            self.closed = True
+
+    rm = RealtimeManager()
+    dead_ws = DummyWs(fail_send=True)
+    ok_ws = DummyWs()
+    asyncio.run(rm.join_signal_room("r_clean", "U1", dead_ws))
+    asyncio.run(rm.join_signal_room("r_clean", "U2", ok_ws))
+    asyncio.run(rm.relay_signal("r_clean", "U2", {"type": "ice"}))
+    assert "U1" not in rm.signal_rooms.get("r_clean", {})
+    asyncio.run(rm.disconnect_user_signal_rooms("U2", code=4403))
+    assert ok_ws.closed is True
+    assert "r_clean" not in rm.signal_rooms
+
+    # Malformed frame on /ws/chat-signal cleans up room without leaving zombie entry
+    u3 = _create_approved_user(client, "HardC")
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u3["user_id"]})
+    room = f"chat:{min(u1['user_id'], u3['user_id'])}:{max(u1['user_id'], u3['user_id'])}"
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/ws/chat-signal/{room}?token={u1['auth_token']}") as ws:
+            ws.send_text("{not-json")
+            ws.receive_text()
+    assert room not in server_main.realtime.signal_rooms
+
+    # Migration adds latest_seq & acked_seq to legacy pending_chat_flags table
+    db_path = tmp_path / "legacy_flags.db"
+    eng = server_models.create_db_engine(f"sqlite:///{db_path}")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE pending_chat_flags ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "from_user_id VARCHAR(12) NOT NULL, "
+                "to_user_id VARCHAR(12) NOT NULL, "
+                "pending_count INTEGER NOT NULL DEFAULT 1, "
+                "updated_at DATETIME NOT NULL)"
+            )
+        )
+    server_models.init_db(eng)
+    fcols = {c["name"] for c in inspect(eng).get_columns("pending_chat_flags")}
+    assert "latest_seq" in fcols and "acked_seq" in fcols

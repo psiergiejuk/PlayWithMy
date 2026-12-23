@@ -18,7 +18,8 @@ data class FriendDto(
     val displayName: String,
     val online: Boolean,
     val avatarVersion: Int = 0,
-    val pendingMessages: Int = 0
+    val pendingMessages: Int = 0,
+    val pendingSeq: Long = 0L
 )
 
 data class AvatarDto(
@@ -31,7 +32,14 @@ data class ChatPendingDto(
     val fromUserId: String,
     val fromDisplayName: String,
     val pendingCount: Int,
-    val online: Boolean
+    val online: Boolean,
+    val latestSeq: Long = 0L
+)
+
+data class ChatAckResult(
+    val status: String = "cleared",
+    val pendingCount: Int = 0,
+    val ackedSeq: Long = 0L
 )
 
 data class ChatSyncDto(
@@ -119,15 +127,22 @@ class PlayWithMyApi(
         )
     }
 
-    suspend fun notifyPendingChat(token: String, toUserId: String, count: Int = 1) = withContext(Dispatchers.IO) {
-        val body = JSONObject()
+    suspend fun notifyPendingChat(
+        token: String,
+        toUserId: String,
+        count: Int = 1,
+        latestSeq: Long? = null
+    ) = withContext(Dispatchers.IO) {
+        val jsonBody = JSONObject()
             .put("to_user_id", toUserId.trim().uppercase())
             .put("count", count.coerceAtLeast(1))
-            .toString()
+        if (latestSeq != null && latestSeq > 0L) {
+            jsonBody.put("latest_seq", latestSeq)
+        }
         val req = Request.Builder()
             .url("$baseUrl/api/chat/notify")
             .header("Authorization", "Bearer $token")
-            .post(body.toRequestBody(jsonMediaType))
+            .post(jsonBody.toString().toRequestBody(jsonMediaType))
             .build()
         executeJsonObject(req)
         Unit
@@ -146,20 +161,32 @@ class PlayWithMyApi(
                 fromUserId = obj.getString("from_user_id"),
                 fromDisplayName = obj.optString("from_display_name", ""),
                 pendingCount = obj.optInt("pending_count", 1),
-                online = obj.optBoolean("online", false)
+                online = obj.optBoolean("online", false),
+                latestSeq = obj.optLong("latest_seq", 0L)
             )
         }
     }
 
-    suspend fun ackPendingChat(token: String, fromUserId: String) = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("from_user_id", fromUserId.trim().uppercase()).toString()
+    suspend fun ackPendingChat(
+        token: String,
+        fromUserId: String,
+        throughSeq: Long? = null
+    ): ChatAckResult = withContext(Dispatchers.IO) {
+        val jsonBody = JSONObject().put("from_user_id", fromUserId.trim().uppercase())
+        if (throughSeq != null && throughSeq > 0L) {
+            jsonBody.put("through_seq", throughSeq)
+        }
         val req = Request.Builder()
             .url("$baseUrl/api/chat/ack")
             .header("Authorization", "Bearer $token")
-            .post(body.toRequestBody(jsonMediaType))
+            .post(jsonBody.toString().toRequestBody(jsonMediaType))
             .build()
-        executeJsonObject(req)
-        Unit
+        val obj = executeJsonObject(req)
+        ChatAckResult(
+            status = obj.optString("status", "cleared"),
+            pendingCount = obj.optInt("pending_count", 0),
+            ackedSeq = obj.optLong("acked_seq", 0L)
+        )
     }
 
     suspend fun requestChatSync(token: String, peerUserId: String): ChatSyncDto = withContext(Dispatchers.IO) {
@@ -190,7 +217,8 @@ class PlayWithMyApi(
                 displayName = obj.getString("display_name"),
                 online = obj.optBoolean("online", false),
                 avatarVersion = obj.optInt("avatar_version", 0),
-                pendingMessages = obj.optInt("pending_messages", 0)
+                pendingMessages = obj.optInt("pending_messages", 0),
+                pendingSeq = obj.optLong("pending_seq", 0L)
             )
         }
     }
@@ -208,7 +236,8 @@ class PlayWithMyApi(
             displayName = obj.getString("display_name"),
             online = obj.optBoolean("online", false),
             avatarVersion = obj.optInt("avatar_version", 0),
-            pendingMessages = obj.optInt("pending_messages", 0)
+            pendingMessages = obj.optInt("pending_messages", 0),
+            pendingSeq = obj.optLong("pending_seq", 0L)
         )
     }
 

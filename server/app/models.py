@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, inspect, text
+from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -48,7 +48,7 @@ class Invite(Base):
 
 
 class PendingChatFlag(Base):
-    """Stores ONLY a flag/counter that sender has pending P2P messages for recipient (zero content)."""
+    """Stores ONLY a flag/counter and numeric watermarks for pending P2P messages (zero content)."""
 
     __tablename__ = "pending_chat_flags"
     __table_args__ = (UniqueConstraint("from_user_id", "to_user_id", name="uq_pending_chat_pair"),)
@@ -57,6 +57,8 @@ class PendingChatFlag(Base):
     from_user_id = Column(String(12), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     to_user_id = Column(String(12), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     pending_count = Column(Integer, nullable=False, default=1)
+    latest_seq = Column(BigInteger, nullable=False, default=0)
+    acked_seq = Column(BigInteger, nullable=False, default=0)
     updated_at = Column(DateTime, nullable=False, default=utc_now)
 
 
@@ -76,12 +78,20 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 def init_db(target_engine=None) -> None:
     eng = target_engine or engine
     Base.metadata.create_all(bind=eng)
-    # Lightweight migration for existing databases missing avatar columns
+    # Lightweight migrations for existing databases missing newer columns
     inspector = inspect(eng)
-    if "users" in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "users" in tables:
         cols = {c["name"] for c in inspector.get_columns("users")}
         with eng.begin() as conn:
             if "avatar_b64" not in cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN avatar_b64 TEXT NULL"))
             if "avatar_version" not in cols:
                 conn.execute(text("ALTER TABLE users ADD COLUMN avatar_version INTEGER NOT NULL DEFAULT 0"))
+    if "pending_chat_flags" in tables:
+        flag_cols = {c["name"] for c in inspector.get_columns("pending_chat_flags")}
+        with eng.begin() as conn:
+            if "latest_seq" not in flag_cols:
+                conn.execute(text("ALTER TABLE pending_chat_flags ADD COLUMN latest_seq BIGINT NOT NULL DEFAULT 0"))
+            if "acked_seq" not in flag_cols:
+                conn.execute(text("ALTER TABLE pending_chat_flags ADD COLUMN acked_seq BIGINT NOT NULL DEFAULT 0"))

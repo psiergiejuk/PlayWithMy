@@ -129,13 +129,11 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             refreshChatState(peerId)
             BackgroundSyncCoordinator.onPendingQueueChanged(getApplication())
         },
-        onPeerSyncDone = { peerId ->
-            viewModelScope.launch(Dispatchers.IO) {
-                val token = profile.value.authToken
-                if (token.isNotBlank()) {
-                    runCatching { api.ackPendingChat(token, peerId) }
-                }
-            }
+        onPeerSyncBatchDone = { peerId, throughSeq, canAck ->
+            handlePeerSyncBatchDone(peerId, throughSeq, canAck)
+        },
+        onSyncAttemptEnded = { peerId ->
+            handleSyncAttemptEnded(peerId)
         }
     )
 
@@ -146,6 +144,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var countdownJob: Job? = null
     private var incomingExpiryJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val pendingSyncQueue = java.util.ArrayDeque<String>()
+    private val syncQueueLock = Any()
+    private var hasCompletedInitialForeground = false
 
     init {
         BackgroundSyncCoordinator.setViewModelActive(application.applicationContext, true)
@@ -174,15 +175,31 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     if (localDb.getTotalPendingOutgoingCount() > 0) {
                         BackgroundSyncCoordinator.ensurePendingDeliveryService(getApplication())
                     }
+                    _activeChatPeerId.value?.let { openPeer ->
+                        viewModelScope.launch(Dispatchers.IO) {
+                            triggerP2pChatSync(current.authToken, current.userId, openPeer)
+                        }
+                    }
                 }
             }
         }
     }
 
+    fun onAppForegrounded() {
+        if (!hasCompletedInitialForeground) {
+            hasCompletedInitialForeground = true
+            return
+        }
+        _activeChatPeerId.value?.let { openPeer ->
+            InviteNotificationHelper.cancelChatNotification(getApplication(), openPeer)
+        }
+        ensureConnected()
+    }
+
     fun ensureConnected() {
-        val current = profile.value
-        if (!current.isRegistered) return
         viewModelScope.launch {
+            val current = repository.getProfileOnce()
+            if (!current.isRegistered) return@launch
             refreshAll()
         }
     }
@@ -204,9 +221,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshAll() {
-        val current = profile.value
-        if (!current.isRegistered) return
         viewModelScope.launch {
+            val current = profile.value.takeIf { it.isRegistered } ?: repository.getProfileOnce()
+            if (!current.isRegistered) return@launch
             _isBusy.value = true
             _statusMessage.value = null
             runCatching { api.getMe(current.authToken) }
@@ -221,15 +238,25 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         runCatching { api.listFriends(fresh.authToken) }
                             .onSuccess { list ->
                                 _friends.value = list
-                                var syncTriggered = false
-                                list.forEach { f ->
-                                    syncAvatarIfNeeded(fresh.authToken, f.userId, f.avatarVersion)
-                                    val hasOutgoing = (pendingOutgoingByPeer[f.userId.uppercase()] ?: 0) > 0
-                                    if (!syncTriggered && f.online && (f.pendingMessages > 0 || hasOutgoing)) {
-                                        syncTriggered = true
-                                        triggerP2pChatSync(fresh.authToken, fresh.userId, f.userId)
+                                val toSync = withContext(Dispatchers.IO) {
+                                    val queue = mutableListOf<String>()
+                                    list.forEach { f ->
+                                        val fid = f.userId.uppercase()
+                                        syncAvatarIfNeeded(fresh.authToken, fid, f.avatarVersion)
+                                        val hasOutgoing = (pendingOutgoingByPeer[fid] ?: 0) > 0
+                                        if (f.pendingMessages == 0) {
+                                            localDb.markPeerServerCleared(fid)
+                                            if (localDb.getUnreadCount(fid) == 0) {
+                                                InviteNotificationHelper.cancelChatNotification(getApplication(), fid)
+                                            }
+                                        }
+                                        if (f.online && (f.pendingMessages > 0 || hasOutgoing)) {
+                                            queue.add(fid)
+                                        }
                                     }
+                                    queue
                                 }
+                                enqueuePeerSyncs(toSync, fresh.authToken, fresh.userId)
                             }
                         runCatching { api.listIncomingInvites(fresh.authToken) }
                             .onSuccess { _incomingInvites.value = it }
@@ -464,20 +491,61 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 _statusMessage.value = "Zaproszenie zostało odrzucone / Invite declined"
             }
             "chat_pending" -> {
-                val fromId = event.optString("from_user_id")
-                val fromName = event.optString("from_display_name", fromId)
+                val fromId = event.optString("from_user_id").uppercase()
+                val fromName = event.optString("from_display_name", fromId).ifBlank { fromId }
+                val pendingCount = event.optInt("pending_count", 1).coerceAtLeast(1)
+                val latestSeq = event.optLong("latest_seq", 0L)
                 val myId = profile.value.userId
                 if (fromId.isNotBlank() && myId.isNotBlank()) {
-                    viewModelScope.launch {
-                        triggerP2pChatSync(token, myId, fromId)
+                    _friends.value = _friends.value.map { f ->
+                        if (f.userId.equals(fromId, ignoreCase = true)) {
+                            f.copy(pendingMessages = pendingCount, pendingSeq = maxOf(f.pendingSeq, latestSeq))
+                        } else {
+                            f
+                        }
                     }
-                    if (_activeChatPeerId.value != fromId.uppercase()) {
-                        InviteNotificationHelper.showChatNotification(
-                            context = getApplication(),
-                            peerId = fromId,
-                            peerName = fromName,
-                            previewText = "Nowa wiadomość P2P / New P2P message"
-                        )
+                    viewModelScope.launch(Dispatchers.IO) {
+                        triggerP2pChatSync(token, myId, fromId)
+                        if (_activeChatPeerId.value != fromId) {
+                            // Give silent P2P pull a short head start so we show the real message (or skip if already acked)
+                            delay(3_500L)
+                            if (_activeChatPeerId.value != fromId &&
+                                localDb.shouldNotifyPendingFlag(fromId, latestSeq, pendingCount)
+                            ) {
+                                InviteNotificationHelper.showChatNotification(
+                                    context = getApplication(),
+                                    peerId = fromId,
+                                    peerName = fromName,
+                                    previewText = "Nowa wiadomość P2P / New P2P message"
+                                )
+                                localDb.markPendingFlagNotified(fromId, latestSeq, pendingCount)
+                            }
+                        }
+                    }
+                }
+            }
+            "chat_acked" -> {
+                val fromId = event.optString("from_user_id").uppercase()
+                val ackedSeq = event.optLong("acked_seq", 0L)
+                val pendingCount = event.optInt("pending_count", 0)
+                if (fromId.isNotBlank()) {
+                    _friends.value = _friends.value.map { f ->
+                        if (f.userId.equals(fromId, ignoreCase = true)) {
+                            f.copy(
+                                pendingMessages = pendingCount,
+                                pendingSeq = if (pendingCount == 0) 0L else f.pendingSeq
+                            )
+                        } else {
+                            f
+                        }
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        if (pendingCount == 0) {
+                            localDb.markPeerServerAcked(fromId, ackedSeq)
+                            if (_activeChatPeerId.value == fromId || localDb.getUnreadCount(fromId) == 0) {
+                                InviteNotificationHelper.cancelChatNotification(getApplication(), fromId)
+                            }
+                        }
                     }
                 }
             }
@@ -549,12 +617,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun openChat(peerId: String) {
         val normalized = peerId.uppercase()
         _activeChatPeerId.value = normalized
+        BackgroundSyncCoordinator.setActiveChatPeerId(normalized)
         InviteNotificationHelper.cancelChatNotification(getApplication(), normalized)
         viewModelScope.launch(Dispatchers.IO) {
             localDb.markPeerRead(normalized)
             refreshChatState(normalized)
             _activePeerStats.value = localDb.getPeerStatsSummary(normalized)
-            val current = profile.value
+            val current = profile.value.takeIf { it.isRegistered } ?: repository.getProfileOnce()
             if (current.isApproved) {
                 triggerP2pChatSync(current.authToken, current.userId, normalized)
             }
@@ -563,23 +632,29 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeChat() {
         _activeChatPeerId.value = null
+        BackgroundSyncCoordinator.setActiveChatPeerId(null)
     }
 
     fun sendChatText(peerId: String, rawText: String) {
         val text = rawText.trim()
         if (text.isEmpty()) return
         val normalized = peerId.uppercase()
-        val msg = ChatMessageEntity(
-            id = UUID.randomUUID().toString(),
-            peerId = normalized,
-            direction = ChatDirection.OUT,
-            type = ChatMessageType.TEXT,
-            text = text,
-            timestamp = System.currentTimeMillis(),
-            status = ChatDeliveryStatus.PENDING,
-            isRead = true
-        )
-        enqueueAndDeliverChat(normalized, msg)
+        viewModelScope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            val seq = localDb.nextOutgoingSeq(normalized, nowMs)
+            val msg = ChatMessageEntity(
+                id = UUID.randomUUID().toString(),
+                peerId = normalized,
+                direction = ChatDirection.OUT,
+                type = ChatMessageType.TEXT,
+                text = text,
+                timestamp = nowMs,
+                status = ChatDeliveryStatus.PENDING,
+                isRead = true,
+                seq = seq
+            )
+            enqueueAndDeliverChat(normalized, msg)
+        }
     }
 
     fun sendChatMedia(peerId: String, uri: Uri) {
@@ -628,6 +703,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 else -> ChatMessageType.FILE
             }
 
+            val nowMs = System.currentTimeMillis()
+            val seq = localDb.nextOutgoingSeq(normalized, nowMs)
             val msg = ChatMessageEntity(
                 id = msgId,
                 peerId = normalized,
@@ -638,9 +715,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 fileName = fileName,
                 mimeType = mime,
                 fileSize = destFile.length(),
-                timestamp = System.currentTimeMillis(),
+                timestamp = nowMs,
                 status = ChatDeliveryStatus.PENDING,
-                isRead = true
+                isRead = true,
+                seq = seq
             )
             enqueueAndDeliverChat(normalized, msg)
         }
@@ -650,32 +728,125 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             localDb.insertOrIgnoreMessage(msg)
             refreshChatState(peerId)
-            val current = profile.value
+            val current = profile.value.takeIf { it.isRegistered } ?: repository.getProfileOnce()
             if (!current.isApproved) return@launch
 
             if (chatSyncManager.connectedPeerId.value == peerId) {
                 chatSyncManager.flushPendingOutgoing(peerId)
             } else {
-                val pendingCount = localDb.getPendingOutgoing(peerId).size
-                runCatching { api.notifyPendingChat(current.authToken, peerId, pendingCount) }
+                val pending = localDb.getPendingOutgoing(peerId)
+                val maxSeq = pending.maxOfOrNull { if (it.seq > 0L) it.seq else it.timestamp } ?: msg.seq
+                runCatching {
+                    api.notifyPendingChat(
+                        token = current.authToken,
+                        toUserId = peerId,
+                        count = pending.size.coerceAtLeast(1),
+                        latestSeq = maxSeq.takeIf { it > 0L }
+                    )
+                }
                 BackgroundSyncCoordinator.ensurePendingDeliveryService(getApplication())
                 triggerP2pChatSync(current.authToken, current.userId, peerId)
             }
         }
     }
 
-    private suspend fun triggerP2pChatSync(token: String, myUserId: String, peerUserId: String) {
-        runCatching { api.requestChatSync(token, peerUserId) }
-            .onSuccess { sync ->
-                if (sync.peerOnline) {
-                    chatSyncManager.connectForPeer(
-                        authToken = token,
-                        myUserId = myUserId,
-                        peerUserId = peerUserId,
-                        roomId = sync.roomId
-                    )
+    private fun enqueuePeerSyncs(peerIds: List<String>, token: String, myUserId: String) {
+        if (peerIds.isEmpty()) return
+        val nextPeer = synchronized(syncQueueLock) {
+            for (pid in peerIds) {
+                val norm = pid.uppercase()
+                if (!pendingSyncQueue.contains(norm)) {
+                    pendingSyncQueue.addLast(norm)
                 }
             }
+            pendingSyncQueue.pollFirst()
+        } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            triggerP2pChatSync(token, myUserId, nextPeer)
+        }
+    }
+
+    private fun advancePeerSyncQueue(finishedPeerId: String) {
+        val normFinished = finishedPeerId.uppercase()
+        val nextPeer = synchronized(syncQueueLock) {
+            pendingSyncQueue.remove(normFinished)
+            pendingSyncQueue.pollFirst()
+        } ?: return
+        val current = profile.value
+        if (current.isApproved) {
+            viewModelScope.launch(Dispatchers.IO) {
+                triggerP2pChatSync(current.authToken, current.userId, nextPeer)
+            }
+        }
+    }
+
+    private fun handlePeerSyncBatchDone(peerId: String, throughSeq: Long, canAck: Boolean) {
+        val normalized = peerId.uppercase()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!canAck) {
+                advancePeerSyncQueue(normalized)
+                return@launch
+            }
+            val current = profile.value.takeIf { it.isRegistered } ?: repository.getProfileOnce()
+            val token = current.authToken
+            if (token.isBlank()) {
+                advancePeerSyncQueue(normalized)
+                return@launch
+            }
+            val friendHasFlag = _friends.value.any {
+                it.userId.equals(normalized, ignoreCase = true) && it.pendingMessages > 0
+            }
+            if (!friendHasFlag && throughSeq <= 0L) {
+                advancePeerSyncQueue(normalized)
+                return@launch
+            }
+            val ackRes = runCatching {
+                api.ackPendingChat(token, normalized, throughSeq.takeIf { it > 0L })
+            }.getOrNull()
+            if (ackRes != null) {
+                _friends.value = _friends.value.map { f ->
+                    if (f.userId.equals(normalized, ignoreCase = true)) {
+                        f.copy(
+                            pendingMessages = ackRes.pendingCount,
+                            pendingSeq = if (ackRes.pendingCount == 0) 0L else f.pendingSeq
+                        )
+                    } else {
+                        f
+                    }
+                }
+                if (ackRes.pendingCount == 0) {
+                    localDb.markPeerServerAcked(normalized, maxOf(throughSeq, ackRes.ackedSeq))
+                    if (_activeChatPeerId.value == normalized || localDb.getUnreadCount(normalized) == 0) {
+                        InviteNotificationHelper.cancelChatNotification(getApplication(), normalized)
+                    }
+                    advancePeerSyncQueue(normalized)
+                } else {
+                    // Newer messages arrived on server while syncing — immediately sync again
+                    triggerP2pChatSync(token, current.userId, normalized)
+                }
+            } else {
+                advancePeerSyncQueue(normalized)
+            }
+        }
+    }
+
+    private fun handleSyncAttemptEnded(peerId: String) {
+        advancePeerSyncQueue(peerId)
+    }
+
+    private suspend fun triggerP2pChatSync(token: String, myUserId: String, peerUserId: String) {
+        val norm = peerUserId.uppercase()
+        val sync = runCatching { api.requestChatSync(token, norm) }.getOrNull()
+        if (sync != null && sync.peerOnline) {
+            chatSyncManager.connectForPeer(
+                authToken = token,
+                myUserId = myUserId,
+                peerUserId = norm,
+                roomId = sync.roomId
+            )
+        } else {
+            advancePeerSyncQueue(norm)
+        }
     }
 
     private fun handleIncomingChatEntity(entity: ChatMessageEntity) {
@@ -683,6 +854,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             val isViewingThisChat = _activeChatPeerId.value == entity.peerId.uppercase()
             if (isViewingThisChat) {
                 localDb.markPeerRead(entity.peerId)
+                InviteNotificationHelper.cancelChatNotification(getApplication(), entity.peerId)
             }
             refreshChatState(entity.peerId)
             if (!isViewingThisChat) {
@@ -838,9 +1010,16 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         closeUserSocketOnly()
         disconnectP2p()
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                localDb.deleteAllPendingOutgoing()
+                _chatSummaries.value = localDb.getChatSummaries()
+            }
+            synchronized(syncQueueLock) { pendingSyncQueue.clear() }
             repository.clearProfile()
             _friends.value = emptyList()
             _incomingInvites.value = emptyList()
+            _activeChatPeerId.value = null
+            BackgroundSyncCoordinator.setActiveChatPeerId(null)
             _statusMessage.value = "Konto zostało usunięte lub sesja wygasła — zarejestruj się ponownie / Account removed — please register again"
         }
     }

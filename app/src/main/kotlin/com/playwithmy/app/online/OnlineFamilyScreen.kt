@@ -653,7 +653,8 @@ private fun ApprovedFriendsSection(
         }
         for (friend in sortedFriends) {
             val summary = chatSummaries[friend.userId.uppercase()]
-            val unreadTotal = (summary?.unreadCount ?: 0) + friend.pendingMessages
+            // Avoid double-counting messages that arrived via P2P before the server flag cleared
+            val unreadTotal = maxOf(summary?.unreadCount ?: 0, friend.pendingMessages)
             val subtitleText = when {
                 summary == null -> "ID: ${friend.userId}"
                 summary.lastType == ChatMessageType.IMAGE -> if (isPl) "📷 Zdjęcie" else "📷 Photo"

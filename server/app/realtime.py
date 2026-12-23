@@ -28,6 +28,20 @@ class RealtimeManager:
             except Exception:
                 pass
 
+    async def disconnect_user_signal_rooms(self, user_id: str, code: int = 4403) -> None:
+        for room_id in list(self.signal_rooms.keys()):
+            room = self.signal_rooms.get(room_id)
+            if not room:
+                continue
+            ws = room.pop(user_id, None)
+            if not room:
+                self.signal_rooms.pop(room_id, None)
+            if ws is not None:
+                try:
+                    await ws.close(code=code)
+                except Exception:
+                    pass
+
     def is_online(self, user_id: str) -> bool:
         return bool(self.user_sockets.get(user_id))
 
@@ -65,12 +79,15 @@ class RealtimeManager:
 
     async def relay_signal(self, invite_id: str, sender_id: str, message: dict) -> None:
         room = self.signal_rooms.get(invite_id, {})
+        dead: list[tuple[str, WebSocket]] = []
         for peer_id, peer_ws in list(room.items()):
             if peer_id != sender_id:
                 try:
                     await peer_ws.send_json({"from": sender_id, **message})
                 except Exception:
-                    pass
+                    dead.append((peer_id, peer_ws))
+        for peer_id, peer_ws in dead:
+            self.leave_signal_room(invite_id, peer_id, peer_ws)
 
 
 realtime = RealtimeManager()

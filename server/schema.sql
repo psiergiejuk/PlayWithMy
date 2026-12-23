@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS pending_chat_flags (
     from_user_id VARCHAR(12) NOT NULL,
     to_user_id VARCHAR(12) NOT NULL,
     pending_count INT NOT NULL DEFAULT 1,
+    latest_seq BIGINT NOT NULL DEFAULT 0,
+    acked_seq BIGINT NOT NULL DEFAULT 0,
     updated_at DATETIME NOT NULL,
     UNIQUE KEY uq_pending_chat_pair (from_user_id, to_user_id),
     INDEX idx_pending_to (to_user_id),

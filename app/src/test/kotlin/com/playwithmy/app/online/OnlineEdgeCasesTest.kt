@@ -8,6 +8,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.playwithmy.app.ui.PlayWithMyGame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -282,5 +283,201 @@ class OnlineEdgeCasesTest {
         assertNull(vm.activeOnlineGame.value)
         assertTrue(vm.friends.value.isEmpty())
         assertTrue(vm.statusMessage.value?.contains("usunięte", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun localOnlineDbOrdersNewest200MessagesDeterministicallyAndPreventsClockSkewDrift() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = LocalOnlineDb(context)
+
+        // 1. Insert 205 messages -> getMessagesForPeer(limit = 200) must return messages #6..#205 ascending
+        for (i in 1..205) {
+            db.insertOrIgnoreMessage(
+                ChatMessageEntity(
+                    id = String.format("m-%03d", i),
+                    peerId = "LIMITPEER",
+                    direction = if (i % 2 == 0) ChatDirection.IN else ChatDirection.OUT,
+                    type = ChatMessageType.TEXT,
+                    text = "Msg $i",
+                    timestamp = i.toLong(),
+                    status = ChatDeliveryStatus.DELIVERED,
+                    isRead = true,
+                    seq = i.toLong()
+                )
+            )
+        }
+        val latest200 = db.getMessagesForPeer("LIMITPEER", limit = 200)
+        assertEquals(200, latest200.size)
+        assertEquals("m-006", latest200.first().id)
+        assertEquals("m-205", latest200.last().id)
+
+        // 2. Duplicate max timestamps produce one deterministic chat summary (tie broken by id DESC)
+        db.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "tie-a",
+                peerId = "TIEPEER",
+                direction = ChatDirection.IN,
+                type = ChatMessageType.TEXT,
+                text = "First",
+                timestamp = 5000L,
+                status = ChatDeliveryStatus.DELIVERED,
+                isRead = true
+            )
+        )
+        db.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "tie-z",
+                peerId = "TIEPEER",
+                direction = ChatDirection.IN,
+                type = ChatMessageType.TEXT,
+                text = "Second",
+                timestamp = 5000L,
+                status = ChatDeliveryStatus.DELIVERED,
+                isRead = true
+            )
+        )
+        val summary = db.getChatSummaries()["TIEPEER"]
+        assertNotNull(summary)
+        assertEquals("Second", summary!!.lastText)
+
+        // 3. Clock skew: incoming msg has future seq=9000; local reply with skewed clock nowMs=1000 still sorts AFTER it
+        db.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "skew-in",
+                peerId = "SKEWPEER",
+                direction = ChatDirection.IN,
+                type = ChatMessageType.TEXT,
+                text = "From future clock",
+                timestamp = 9000L,
+                status = ChatDeliveryStatus.DELIVERED,
+                isRead = false,
+                seq = 9000L
+            )
+        )
+        val replySeq = db.nextOutgoingSeq("SKEWPEER", nowMs = 1000L)
+        assertEquals(9001L, replySeq)
+        db.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "skew-out",
+                peerId = "SKEWPEER",
+                direction = ChatDirection.OUT,
+                type = ChatMessageType.TEXT,
+                text = "Reply",
+                timestamp = 1000L,
+                status = ChatDeliveryStatus.PENDING,
+                isRead = true,
+                seq = replySeq
+            )
+        )
+        val skewed = db.getMessagesForPeer("SKEWPEER")
+        assertEquals(listOf("skew-in", "skew-out"), skewed.map { it.id })
+    }
+
+    @Test
+    fun localOnlineDbSuppressesDuplicateAndAlreadyFetchedNotifications() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = LocalOnlineDb(context)
+        val peer = "NOTIFPEER"
+        db.deletePendingOutgoingForPeer(peer)
+
+        // First flag notifies
+        assertTrue(db.shouldNotifyPendingFlag(peer, latestSeq = 100L, pendingCount = 2))
+        db.markPendingFlagNotified(peer, latestSeq = 100L, pendingCount = 2)
+        // Repeated poll for same seq must NOT re-notify
+        assertFalse(db.shouldNotifyPendingFlag(peer, latestSeq = 100L, pendingCount = 2))
+        // After server ack, same seq stays suppressed; newer seq notifies
+        db.markPeerServerAcked(peer, ackedSeq = 100L)
+        assertFalse(db.shouldNotifyPendingFlag(peer, latestSeq = 100L, pendingCount = 1))
+        assertTrue(db.shouldNotifyPendingFlag(peer, latestSeq = 200L, pendingCount = 1))
+        // If message seq=200 was already received over P2P, delayed chat_pending must NOT notify
+        db.insertOrIgnoreMessage(
+            ChatMessageEntity(
+                id = "already-in-200",
+                peerId = peer,
+                direction = ChatDirection.IN,
+                type = ChatMessageType.TEXT,
+                text = "Already fetched",
+                timestamp = 200L,
+                status = ChatDeliveryStatus.DELIVERED,
+                isRead = false,
+                seq = 200L
+            )
+        )
+        assertFalse(db.shouldNotifyPendingFlag(peer, latestSeq = 200L, pendingCount = 1))
+    }
+
+    @Test
+    fun p2pChatDeduplicatesCallbackValidatesSyncBatchAndRejectsTruncatedFiles() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = LocalOnlineDb(context)
+        val incoming = mutableListOf<ChatMessageEntity>()
+        val syncEvents = mutableListOf<Triple<String, Long, Boolean>>()
+
+        val mgr = P2pChatSyncManager(
+            context = context,
+            api = PlayWithMyApi(),
+            db = db,
+            onIncomingMessage = { incoming.add(it) },
+            onMessageDelivered = { _, _ -> },
+            onPeerSyncBatchDone = { peer, seq, canAck -> syncEvents.add(Triple(peer, seq, canAck)) }
+        )
+
+        // Duplicate message ID only triggers onIncomingMessage ONCE
+        val pkt = JSONObject()
+            .put("type", "chat_msg")
+            .put("id", "cb-dup-1")
+            .put("msgType", "TEXT")
+            .put("text", "Hej!")
+            .put("ts", 100L)
+            .put("seq", 100L)
+        mgr.handleIncomingPacket("SYNCCHECK", pkt)
+        mgr.handleIncomingPacket("SYNCCHECK", pkt)
+        assertEquals(1, incoming.size)
+
+        // Truncated file (expected 10 bytes, got 3) must NOT be saved or trigger onIncomingMessage
+        mgr.handleIncomingPacket(
+            "SYNCCHECK",
+            JSONObject()
+                .put("type", "chat_file_start")
+                .put("id", "trunc-1")
+                .put("msgType", "FILE")
+                .put("fileName", "trunc.bin")
+                .put("fileSize", 10L)
+                .put("ts", 101L)
+                .put("seq", 101L)
+        )
+        mgr.handleIncomingPacket(
+            "SYNCCHECK",
+            JSONObject()
+                .put("type", "chat_file_chunk")
+                .put("id", "trunc-1")
+                .put("seq", 0)
+                .put("data", Base64.encodeToString(byteArrayOf(1, 2, 3), Base64.NO_WRAP))
+        )
+        mgr.handleIncomingPacket("SYNCCHECK", JSONObject().put("type", "chat_file_end").put("id", "trunc-1"))
+        assertFalse(db.hasMessage("trunc-1"))
+        assertEquals(1, incoming.size)
+
+        // chat_sync_done referencing missing trunc-1 must report canAck = false
+        mgr.handleIncomingPacket(
+            "SYNCCHECK",
+            JSONObject()
+                .put("type", "chat_sync_done")
+                .put("throughSeq", 101L)
+                .put("remaining", 0)
+                .put("sentIds", JSONArray(listOf("cb-dup-1", "trunc-1")))
+        )
+        assertEquals(Triple("SYNCCHECK", 101L, false), syncEvents.last())
+
+        // chat_sync_done referencing only present cb-dup-1 reports canAck = true
+        mgr.handleIncomingPacket(
+            "SYNCCHECK",
+            JSONObject()
+                .put("type", "chat_sync_done")
+                .put("throughSeq", 100L)
+                .put("remaining", 0)
+                .put("sentIds", JSONArray(listOf("cb-dup-1")))
+        )
+        assertEquals(Triple("SYNCCHECK", 100L, true), syncEvents.last())
     }
 }

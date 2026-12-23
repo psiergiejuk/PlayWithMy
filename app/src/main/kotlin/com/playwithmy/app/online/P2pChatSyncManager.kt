@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
+import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -37,7 +38,10 @@ class P2pChatSyncManager(
     private val db: LocalOnlineDb,
     private val onIncomingMessage: (ChatMessageEntity) -> Unit,
     private val onMessageDelivered: (peerId: String, messageId: String) -> Unit,
-    private val onPeerSyncDone: (peerId: String) -> Unit = {}
+    private val onPeerSyncDone: (peerId: String) -> Unit = {},
+    private val onPeerSyncBatchDone: (peerId: String, throughSeq: Long, canAck: Boolean) -> Unit =
+        { peerId, _, canAck -> if (canAck) onPeerSyncDone(peerId) },
+    private val onSyncAttemptEnded: (peerId: String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -51,6 +55,9 @@ class P2pChatSyncManager(
     private var isHost: Boolean = false
     private val pendingIce = mutableListOf<IceCandidate>()
     private val iceLock = Any()
+    private val flushingPeers = mutableSetOf<String>()
+    private val reflushRequested = mutableSetOf<String>()
+    private val flushLock = Any()
 
     private val _connectedPeerId = MutableStateFlow<String?>(null)
     val connectedPeerId: StateFlow<String?> = _connectedPeerId.asStateFlow()
@@ -64,11 +71,16 @@ class P2pChatSyncManager(
         val mimeType: String,
         val fileSize: Long,
         val timestamp: Long,
+        val seq: Long,
         val file: File,
-        val out: FileOutputStream
+        val out: FileOutputStream,
+        var nextExpectedSeq: Int = 0,
+        var failed: Boolean = false
     )
 
+    private val incomingFilesLock = Any()
     private val incomingFiles = mutableMapOf<String, IncomingFileBuffer>()
+    private val skippedDuplicateFiles = mutableSetOf<String>()
 
     private fun ensureFactory(): PeerConnectionFactory? {
         factory?.let { return it }
@@ -139,6 +151,12 @@ class P2pChatSyncManager(
                         if (_connectedPeerId.value == peer) {
                             _connectedPeerId.value = null
                         }
+                        if (newState == PeerConnection.PeerConnectionState.FAILED ||
+                            newState == PeerConnection.PeerConnectionState.CLOSED
+                        ) {
+                            connectStartedAtMs = 0L
+                            onSyncAttemptEnded(peer)
+                        }
                     }
                 }
 
@@ -165,7 +183,13 @@ class P2pChatSyncManager(
             token = authToken,
             roomId = roomId,
             onSignal = { msg -> handleSignal(msg) },
-            onClosed = { signalSocket = null }
+            onClosed = {
+                signalSocket = null
+                if (_connectedPeerId.value != peer) {
+                    connectStartedAtMs = 0L
+                    onSyncAttemptEnded(peer)
+                }
+            }
         )
     }
 
@@ -221,25 +245,42 @@ class P2pChatSyncManager(
                 }
             }
             "offer" -> {
-                val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
-                pc.setRemoteDescription(SimpleSdp {
-                    drainIce(pc)
-                    pc.createAnswer(object : SdpObserver {
-                        override fun onCreateSuccess(answer: SessionDescription) {
-                            pc.setLocalDescription(SimpleSdp {
-                                signalSocket?.send(
-                                    JSONObject().put("type", "answer").put("sdp", answer.description).toString()
-                                )
-                            }, answer)
-                        }
-                        override fun onSetSuccess() = Unit
-                        override fun onCreateFailure(e: String?) { Log.w(TAG, "chat answer fail: $e") }
-                        override fun onSetFailure(e: String?) { Log.w(TAG, "chat local answer fail: $e") }
-                    }, MediaConstraints())
-                }, sdp)
+                val sdpText = msg.optString("sdp")
+                if (sdpText.isBlank()) return
+                val sdp = SessionDescription(SessionDescription.Type.OFFER, sdpText)
+                val acceptOffer = {
+                    pc.setRemoteDescription(SimpleSdp {
+                        drainIce(pc)
+                        pc.createAnswer(object : SdpObserver {
+                            override fun onCreateSuccess(answer: SessionDescription) {
+                                pc.setLocalDescription(SimpleSdp {
+                                    signalSocket?.send(
+                                        JSONObject().put("type", "answer").put("sdp", answer.description).toString()
+                                    )
+                                }, answer)
+                            }
+                            override fun onSetSuccess() = Unit
+                            override fun onCreateFailure(e: String?) { Log.w(TAG, "chat answer fail: $e") }
+                            override fun onSetFailure(e: String?) { Log.w(TAG, "chat local answer fail: $e") }
+                        }, MediaConstraints())
+                    }, sdp)
+                }
+                if (pc.signalingState() != PeerConnection.SignalingState.STABLE) {
+                    if (isHost) {
+                        Log.w(TAG, "Ignoring colliding chat offer as host (state=${pc.signalingState()})")
+                        return
+                    }
+                    val rollback = SessionDescription(SessionDescription.Type.ROLLBACK, "")
+                    pc.setLocalDescription(SimpleSdp { acceptOffer() }, rollback)
+                } else {
+                    acceptOffer()
+                }
             }
             "answer" -> {
-                val sdp = SessionDescription(SessionDescription.Type.ANSWER, msg.getString("sdp"))
+                if (pc.signalingState() != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) return
+                val sdpText = msg.optString("sdp")
+                if (sdpText.isBlank()) return
+                val sdp = SessionDescription(SessionDescription.Type.ANSWER, sdpText)
                 pc.setRemoteDescription(SimpleSdp { drainIce(pc) }, sdp)
             }
             "ice" -> {
@@ -267,27 +308,71 @@ class P2pChatSyncManager(
     }
 
     fun flushPendingOutgoing(peerId: String) {
+        val peer = peerId.uppercase()
         val dc = dataChannel ?: return
-        if (currentPeerId != peerId.uppercase() || dc.state() != DataChannel.State.OPEN) return
+        if (currentPeerId != peer || dc.state() != DataChannel.State.OPEN) return
+
+        val shouldStart = synchronized(flushLock) {
+            if (flushingPeers.contains(peer)) {
+                reflushRequested.add(peer)
+                false
+            } else {
+                flushingPeers.add(peer)
+                true
+            }
+        }
+        if (!shouldStart) return
 
         scope.launch {
-            val pending = db.getPendingOutgoing(peerId)
-            var sentAll = true
-            for (msg in pending) {
-                if (dataChannel?.state() != DataChannel.State.OPEN) {
-                    sentAll = false
-                    break
+            try {
+                while (currentPeerId == peer && dataChannel?.state() == DataChannel.State.OPEN) {
+                    val pending = db.getPendingOutgoing(peer)
+                    val sentIds = mutableListOf<String>()
+                    var maxSentSeq = db.getLastOutgoingSeq(peer)
+                    var sentAll = true
+
+                    for (msg in pending) {
+                        if (currentPeerId != peer || dataChannel?.state() != DataChannel.State.OPEN) {
+                            sentAll = false
+                            break
+                        }
+                        val ok = sendEntityOverDataChannel(msg)
+                        if (!ok) {
+                            sentAll = false
+                            break
+                        }
+                        sentIds.add(msg.id)
+                        val msgSeq = if (msg.seq > 0L) msg.seq else msg.timestamp
+                        if (msgSeq > maxSentSeq) maxSentSeq = msgSeq
+                    }
+
+                    val hasReflush = synchronized(flushLock) { reflushRequested.remove(peer) }
+                    if (sentAll && currentPeerId == peer && dataChannel?.state() == DataChannel.State.OPEN) {
+                        if (hasReflush) continue
+                        // Always send chat_sync_done even when pending is empty so stale server flags clear!
+                        waitForBufferSpace()
+                        if (dataChannel?.state() == DataChannel.State.OPEN) {
+                            val donePacket = JSONObject()
+                                .put("type", "chat_sync_done")
+                                .put("throughSeq", maxSentSeq)
+                                .put("remaining", 0)
+                                .put("sentIds", JSONArray(sentIds))
+                            sendRawJson(donePacket)
+                        }
+                    }
+                    if (!hasReflush || !sentAll) break
                 }
-                sendEntityOverDataChannel(msg)
-            }
-            if (sentAll && pending.isNotEmpty() && dataChannel?.state() == DataChannel.State.OPEN) {
-                waitForBufferSpace()
-                sendRawJson(JSONObject().put("type", "chat_sync_done"))
+            } finally {
+                synchronized(flushLock) {
+                    flushingPeers.remove(peer)
+                    reflushRequested.remove(peer)
+                }
             }
         }
     }
 
-    private suspend fun sendEntityOverDataChannel(msg: ChatMessageEntity) {
+    private suspend fun sendEntityOverDataChannel(msg: ChatMessageEntity): Boolean {
+        val msgSeq = if (msg.seq > 0L) msg.seq else msg.timestamp
         val path = msg.localPath
         if (msg.type == ChatMessageType.TEXT || msg.type == ChatMessageType.GAME_RESULT || path.isNullOrBlank()) {
             val packet = JSONObject()
@@ -296,8 +381,8 @@ class P2pChatSyncManager(
                 .put("msgType", msg.type.name)
                 .put("text", msg.text)
                 .put("ts", msg.timestamp)
-            sendRawJson(packet)
-            return
+                .put("seq", msgSeq)
+            return sendRawJson(packet)
         }
 
         val file = File(path)
@@ -308,8 +393,8 @@ class P2pChatSyncManager(
                 .put("msgType", ChatMessageType.TEXT.name)
                 .put("text", msg.text.ifBlank { msg.fileName ?: "File" })
                 .put("ts", msg.timestamp)
-            sendRawJson(fallback)
-            return
+                .put("seq", msgSeq)
+            return sendRawJson(fallback)
         }
 
         val startPacket = JSONObject()
@@ -321,28 +406,33 @@ class P2pChatSyncManager(
             .put("mimeType", msg.mimeType ?: "application/octet-stream")
             .put("fileSize", file.length())
             .put("ts", msg.timestamp)
-        if (!sendRawJson(startPacket)) return
+            .put("seq", msgSeq)
+        if (!sendRawJson(startPacket)) return false
 
         val buf = ByteArray(CHUNK_SIZE_BYTES)
         var seq = 0
-        file.inputStream().use { input ->
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                waitForBufferSpace()
-                if (dataChannel?.state() != DataChannel.State.OPEN) return
-                val b64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
-                val chunkPacket = JSONObject()
-                    .put("type", "chat_file_chunk")
-                    .put("id", msg.id)
-                    .put("seq", seq++)
-                    .put("data", b64)
-                if (!sendRawJson(chunkPacket)) return
+        val readOk = runCatching {
+            file.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    waitForBufferSpace()
+                    if (dataChannel?.state() != DataChannel.State.OPEN) return@runCatching false
+                    val b64 = Base64.encodeToString(buf, 0, read, Base64.NO_WRAP)
+                    val chunkPacket = JSONObject()
+                        .put("type", "chat_file_chunk")
+                        .put("id", msg.id)
+                        .put("seq", seq++)
+                        .put("data", b64)
+                    if (!sendRawJson(chunkPacket)) return@runCatching false
+                }
+                true
             }
-        }
+        }.getOrDefault(false)
+        if (!readOk) return false
 
         waitForBufferSpace()
-        sendRawJson(JSONObject().put("type", "chat_file_end").put("id", msg.id))
+        return sendRawJson(JSONObject().put("type", "chat_file_end").put("id", msg.id))
     }
 
     private suspend fun waitForBufferSpace() {
@@ -361,65 +451,114 @@ class P2pChatSyncManager(
     }
 
     internal fun handleIncomingPacket(peerId: String, json: JSONObject) {
+        val peer = peerId.uppercase()
         when (json.optString("type")) {
             "chat_msg" -> {
                 val id = json.optString("id")
                 if (id.isBlank()) return
                 val msgType = runCatching { ChatMessageType.valueOf(json.optString("msgType", "TEXT")) }
                     .getOrDefault(ChatMessageType.TEXT)
+                val ts = json.optLong("ts", System.currentTimeMillis())
+                val msgSeq = json.optLong("seq", ts).let { if (it > 0L) it else ts }
                 val entity = ChatMessageEntity(
                     id = id,
-                    peerId = peerId,
+                    peerId = peer,
                     direction = ChatDirection.IN,
                     type = msgType,
                     text = json.optString("text", ""),
-                    timestamp = json.optLong("ts", System.currentTimeMillis()),
+                    timestamp = ts,
                     status = ChatDeliveryStatus.DELIVERED,
-                    isRead = false
+                    isRead = false,
+                    seq = msgSeq
                 )
-                db.insertOrIgnoreMessage(entity)
+                val inserted = db.insertOrIgnoreMessage(entity)
                 sendRawJson(JSONObject().put("type", "chat_ack").put("id", id))
-                onIncomingMessage(entity)
+                if (inserted) {
+                    onIncomingMessage(entity)
+                }
             }
             "chat_file_start" -> {
                 val id = json.optString("id")
                 if (id.isBlank()) return
+                if (db.hasMessage(id)) {
+                    synchronized(incomingFilesLock) {
+                        skippedDuplicateFiles.add(id)
+                    }
+                    sendRawJson(JSONObject().put("type", "chat_ack").put("id", id))
+                    return
+                }
                 val safeName = json.optString("fileName", "file.bin")
                     .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 val targetFile = File(db.getChatMediaDir(), "${id}_$safeName")
                 val msgType = runCatching { ChatMessageType.valueOf(json.optString("msgType", "FILE")) }
                     .getOrDefault(ChatMessageType.FILE)
-                incomingFiles[id]?.let { runCatching { it.out.close() } }
-                incomingFiles[id] = IncomingFileBuffer(
-                    id = id,
-                    peerId = peerId,
-                    msgType = msgType,
-                    text = json.optString("text", ""),
-                    fileName = json.optString("fileName", safeName),
-                    mimeType = json.optString("mimeType", "application/octet-stream"),
-                    fileSize = json.optLong("fileSize", 0L),
-                    timestamp = json.optLong("ts", System.currentTimeMillis()),
-                    file = targetFile,
-                    out = FileOutputStream(targetFile)
-                )
+                val ts = json.optLong("ts", System.currentTimeMillis())
+                val msgSeq = json.optLong("seq", ts).let { if (it > 0L) it else ts }
+                synchronized(incomingFilesLock) {
+                    skippedDuplicateFiles.remove(id)
+                    incomingFiles.remove(id)?.let { old ->
+                        runCatching { old.out.close() }
+                        runCatching { old.file.delete() }
+                    }
+                    incomingFiles[id] = IncomingFileBuffer(
+                        id = id,
+                        peerId = peer,
+                        msgType = msgType,
+                        text = json.optString("text", ""),
+                        fileName = json.optString("fileName", safeName),
+                        mimeType = json.optString("mimeType", "application/octet-stream"),
+                        fileSize = json.optLong("fileSize", 0L),
+                        timestamp = ts,
+                        seq = msgSeq,
+                        file = targetFile,
+                        out = FileOutputStream(targetFile)
+                    )
+                }
             }
             "chat_file_chunk" -> {
                 val id = json.optString("id")
-                val entry = incomingFiles[id] ?: return
+                val entry = synchronized(incomingFilesLock) {
+                    if (skippedDuplicateFiles.contains(id)) return
+                    incomingFiles[id]
+                } ?: return
+                if (entry.failed) return
+                if (json.has("seq")) {
+                    val chunkSeq = json.optInt("seq", -1)
+                    if (chunkSeq != entry.nextExpectedSeq) {
+                        entry.failed = true
+                        Log.w(TAG, "File chunk seq mismatch for $id: expected=${entry.nextExpectedSeq}, got=$chunkSeq")
+                        return
+                    }
+                    entry.nextExpectedSeq++
+                }
                 val b64 = json.optString("data")
                 if (b64.isNotEmpty()) {
                     runCatching {
                         val bytes = Base64.decode(b64, Base64.NO_WRAP)
                         entry.out.write(bytes)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Bad base64 chunk for $id: ${err.message}")
                     }
                 }
             }
             "chat_file_end" -> {
                 val id = json.optString("id")
-                val entry = incomingFiles.remove(id) ?: return
+                val entry = synchronized(incomingFilesLock) {
+                    if (skippedDuplicateFiles.remove(id)) {
+                        sendRawJson(JSONObject().put("type", "chat_ack").put("id", id))
+                        return
+                    }
+                    incomingFiles.remove(id)
+                } ?: return
                 runCatching {
                     entry.out.flush()
                     entry.out.close()
+                }
+                val actualLen = entry.file.length()
+                if (entry.failed || (entry.fileSize > 0L && actualLen != entry.fileSize)) {
+                    Log.w(TAG, "Incomplete/corrupt file $id: expected=${entry.fileSize}, actual=$actualLen")
+                    runCatching { entry.file.delete() }
+                    return
                 }
                 val entity = ChatMessageEntity(
                     id = entry.id,
@@ -430,24 +569,41 @@ class P2pChatSyncManager(
                     localPath = entry.file.absolutePath,
                     fileName = entry.fileName,
                     mimeType = entry.mimeType,
-                    fileSize = entry.file.length(),
+                    fileSize = actualLen,
                     timestamp = entry.timestamp,
                     status = ChatDeliveryStatus.DELIVERED,
-                    isRead = false
+                    isRead = false,
+                    seq = entry.seq
                 )
-                db.insertOrIgnoreMessage(entity)
+                val inserted = db.insertOrIgnoreMessage(entity)
                 sendRawJson(JSONObject().put("type", "chat_ack").put("id", id))
-                onIncomingMessage(entity)
+                if (inserted) {
+                    onIncomingMessage(entity)
+                } else {
+                    runCatching { entry.file.delete() }
+                }
             }
             "chat_ack" -> {
                 val id = json.optString("id")
                 if (id.isNotBlank()) {
                     db.markMessageDelivered(id)
-                    onMessageDelivered(peerId, id)
+                    onMessageDelivered(peer, id)
                 }
             }
             "chat_sync_done" -> {
-                onPeerSyncDone(peerId)
+                val throughSeq = json.optLong("throughSeq", 0L)
+                val remaining = json.optInt("remaining", 0)
+                val sentIdsArr = json.optJSONArray("sentIds")
+                val sentIds = mutableListOf<String>()
+                if (sentIdsArr != null) {
+                    for (i in 0 until sentIdsArr.length()) {
+                        val sid = sentIdsArr.optString(i)
+                        if (sid.isNotBlank()) sentIds.add(sid)
+                    }
+                }
+                val allPresent = db.hasAllMessages(sentIds)
+                val canAck = remaining == 0 && allPresent
+                onPeerSyncBatchDone(peer, throughSeq, canAck)
             }
         }
     }
@@ -456,8 +612,18 @@ class P2pChatSyncManager(
     fun disconnect() {
         signalSocket?.close(1000, "disconnect")
         signalSocket = null
-        incomingFiles.values.forEach { runCatching { it.out.close() } }
-        incomingFiles.clear()
+        synchronized(incomingFilesLock) {
+            incomingFiles.values.forEach {
+                runCatching { it.out.close() }
+                runCatching { it.file.delete() }
+            }
+            incomingFiles.clear()
+            skippedDuplicateFiles.clear()
+        }
+        synchronized(flushLock) {
+            flushingPeers.clear()
+            reflushRequested.clear()
+        }
         runCatching { dataChannel?.close() }
         dataChannel = null
         runCatching { peerConnection?.close() }

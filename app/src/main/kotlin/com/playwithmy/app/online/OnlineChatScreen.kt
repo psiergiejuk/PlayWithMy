@@ -180,6 +180,8 @@ fun OnlineChatScreen(
     var showStats by rememberSaveable(friend.userId) { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
+    var hasScrolledInitially by rememberSaveable(friend.userId) { mutableStateOf(false) }
+
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -188,9 +190,15 @@ fun OnlineChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
+    val lastMessageId = messages.lastOrNull()?.id
+    LaunchedEffect(lastMessageId, messages.size) {
         if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+            if (!hasScrolledInitially) {
+                listState.scrollToItem(messages.lastIndex)
+                hasScrolledInitially = true
+            } else {
+                listState.animateScrollToItem(messages.lastIndex)
+            }
         }
     }
 
@@ -383,7 +391,7 @@ private fun ChatBubbleItem(
         BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
     }
     val timeStr = remember(msg.timestamp) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(msg.timestamp))
+        formatChatTimestamp(msg.timestamp)
     }
 
     Row(
@@ -467,6 +475,7 @@ private fun ChatBubbleItem(
                             Column {
                                 Text(
                                     text = msg.fileName ?: if (isPl) "Wideo" else "Video",
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -499,6 +508,7 @@ private fun ChatBubbleItem(
                             Column {
                                 Text(
                                     text = msg.fileName ?: if (isPl) "Plik" else "File",
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -628,6 +638,15 @@ private fun StatMiniPill(label: String, value: String) {
         Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+private fun formatChatTimestamp(timestampMs: Long): String {
+    val locale = Locale.getDefault()
+    val nowDay = SimpleDateFormat("yyyyMMdd", locale).format(Date())
+    val msgDate = Date(timestampMs)
+    val msgDay = SimpleDateFormat("yyyyMMdd", locale).format(msgDate)
+    val pattern = if (nowDay == msgDay) "HH:mm" else "dd.MM HH:mm"
+    return SimpleDateFormat(pattern, locale).format(msgDate)
 }
 
 private fun formatFileSize(bytes: Long): String {

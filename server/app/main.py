@@ -1,3 +1,5 @@
+import base64
+import binascii
 import html
 import secrets
 import uuid
@@ -131,15 +133,18 @@ class FriendItem(BaseModel):
     online: bool
     avatar_version: int = 0
     pending_messages: int = 0
+    pending_seq: int = 0
 
 
 class ChatNotifyRequest(BaseModel):
     to_user_id: str = Field(..., min_length=4, max_length=12)
     count: int = Field(default=1, ge=1, le=500)
+    latest_seq: int | None = Field(default=None, ge=0)
 
 
 class ChatAckRequest(BaseModel):
     from_user_id: str = Field(..., min_length=4, max_length=12)
+    through_seq: int | None = Field(default=None, ge=0)
 
 
 class ChatPendingItem(BaseModel):
@@ -147,6 +152,7 @@ class ChatPendingItem(BaseModel):
     from_display_name: str
     pending_count: int
     online: bool
+    latest_seq: int = 0
 
 
 class ChatSyncRequest(BaseModel):
@@ -223,6 +229,11 @@ def update_avatar(
     db: Session = Depends(get_db),
 ):
     cleaned = req.avatar_b64.strip()
+    if cleaned:
+        try:
+            base64.b64decode(cleaned, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid base64 avatar")
     user.avatar_b64 = cleaned if cleaned else None
     user.avatar_version = (user.avatar_version or 0) + 1
     db.commit()
@@ -268,6 +279,16 @@ def update_fcm_token(
 # --- Friends (strictly by exact ID, NO public search) ---
 
 
+def _is_flag_active(flag: PendingChatFlag) -> bool:
+    if (flag.pending_count or 0) <= 0:
+        return False
+    latest = flag.latest_seq or 0
+    acked = flag.acked_seq or 0
+    if latest > 0 and latest <= acked:
+        return False
+    return True
+
+
 @app.get("/api/friends", response_model=list[FriendItem])
 def list_friends(
     user: User = Depends(require_approved_user),
@@ -280,9 +301,10 @@ def list_friends(
         .order_by(User.display_name.asc())
         .all()
     )
-    pending_map = {
-        row.from_user_id: row.pending_count
+    pending_map: dict[str, tuple[int, int]] = {
+        row.from_user_id: (row.pending_count, row.latest_seq or 0)
         for row in db.query(PendingChatFlag).filter(PendingChatFlag.to_user_id == user.id).all()
+        if _is_flag_active(row)
     }
     return [
         FriendItem(
@@ -290,7 +312,8 @@ def list_friends(
             display_name=friend.display_name,
             online=realtime.is_online(friend.id),
             avatar_version=friend.avatar_version or 0,
-            pending_messages=pending_map.get(friend.id, 0),
+            pending_messages=pending_map.get(friend.id, (0, 0))[0],
+            pending_seq=pending_map.get(friend.id, (0, 0))[1],
         )
         for friend in rows
     ]
@@ -350,6 +373,19 @@ def remove_friend(
             and_(Friendship.user_id == target_id, Friendship.friend_id == user.id),
         )
     ).delete(synchronize_session=False)
+    db.query(PendingChatFlag).filter(
+        or_(
+            and_(PendingChatFlag.from_user_id == user.id, PendingChatFlag.to_user_id == target_id),
+            and_(PendingChatFlag.from_user_id == target_id, PendingChatFlag.to_user_id == user.id),
+        )
+    ).delete(synchronize_session=False)
+    db.query(Invite).filter(
+        Invite.status == "PENDING",
+        or_(
+            and_(Invite.from_user_id == user.id, Invite.to_user_id == target_id),
+            and_(Invite.from_user_id == target_id, Invite.to_user_id == user.id),
+        ),
+    ).update({"status": "EXPIRED"}, synchronize_session=False)
     db.commit()
     return {"status": "removed"}
 
@@ -489,9 +525,14 @@ async def decline_invite(
     user: User = Depends(require_approved_user),
     db: Session = Depends(get_db),
 ):
+    _expire_stale_invites(db)
     invite = db.get(Invite, invite_id)
     if invite is None or invite.to_user_id != user.id:
         raise HTTPException(status_code=404, detail="Invite not found")
+    if invite.status == "EXPIRED" or utc_now() > invite.expires_at:
+        invite.status = "EXPIRED"
+        db.commit()
+        raise HTTPException(status_code=410, detail="Invite expired")
     if invite.status != "PENDING":
         raise HTTPException(status_code=409, detail=f"Invite is already {invite.status}")
 
@@ -524,6 +565,9 @@ async def notify_pending_chat(
     db: Session = Depends(get_db),
 ):
     target_id = req.to_user_id.strip().upper()
+    if target_id == user.id:
+        raise HTTPException(status_code=400, detail="Cannot notify yourself")
+
     is_friend = (
         db.query(Friendship)
         .filter(Friendship.user_id == user.id, Friendship.friend_id == target_id)
@@ -532,35 +576,94 @@ async def notify_pending_chat(
     if is_friend is None:
         raise HTTPException(status_code=403, detail="You can only message users from your friends list")
 
+    target = db.query(User).filter(User.id == target_id, User.status == "APPROVED").first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Recipient unavailable")
+
     flag = (
         db.query(PendingChatFlag)
         .filter(PendingChatFlag.from_user_id == user.id, PendingChatFlag.to_user_id == target_id)
         .first()
     )
     now = utc_now()
-    if flag is None:
-        flag = PendingChatFlag(
-            from_user_id=user.id,
-            to_user_id=target_id,
-            pending_count=req.count,
-            updated_at=now,
-        )
-        db.add(flag)
-    else:
-        flag.pending_count = max(flag.pending_count + 1, req.count)
-        flag.updated_at = now
-    db.commit()
+    should_notify = True
 
-    await realtime.notify_user(
-        target_id,
-        {
-            "type": "chat_pending",
-            "from_user_id": user.id,
-            "from_display_name": user.display_name,
-            "pending_count": flag.pending_count,
-        },
-    )
-    return {"status": "flagged", "pending_count": flag.pending_count}
+    if req.latest_seq is not None and req.latest_seq > 0:
+        seq = req.latest_seq
+        if flag is None:
+            flag = PendingChatFlag(
+                from_user_id=user.id,
+                to_user_id=target_id,
+                pending_count=req.count,
+                latest_seq=seq,
+                acked_seq=0,
+                updated_at=now,
+            )
+            db.add(flag)
+            db.commit()
+        else:
+            acked_seq = flag.acked_seq or 0
+            current_latest = flag.latest_seq or 0
+            if seq <= acked_seq:
+                # Delayed notification for an already-acknowledged batch — ignore!
+                return {
+                    "status": "already_acked",
+                    "pending_count": flag.pending_count if _is_flag_active(flag) else 0,
+                    "latest_seq": current_latest,
+                    "acked_seq": acked_seq,
+                }
+            if seq < current_latest:
+                # Out-of-order stale retry from an older message — keep newer state intact
+                return {
+                    "status": "stale",
+                    "pending_count": flag.pending_count if _is_flag_active(flag) else 0,
+                    "latest_seq": current_latest,
+                    "acked_seq": acked_seq,
+                }
+            if seq == current_latest:
+                # Idempotent retry of the same batch — normalize count without re-spamming WS
+                flag.pending_count = req.count
+                db.commit()
+                should_notify = False
+            else:
+                flag.pending_count = req.count
+                flag.latest_seq = seq
+                flag.updated_at = now
+                db.commit()
+    else:
+        # Legacy clients without latest_seq retain additive counter semantics
+        if flag is None:
+            flag = PendingChatFlag(
+                from_user_id=user.id,
+                to_user_id=target_id,
+                pending_count=req.count,
+                latest_seq=0,
+                acked_seq=0,
+                updated_at=now,
+            )
+            db.add(flag)
+        else:
+            flag.pending_count = max((flag.pending_count or 0) + 1, req.count)
+            flag.updated_at = now
+        db.commit()
+
+    if should_notify:
+        await realtime.notify_user(
+            target_id,
+            {
+                "type": "chat_pending",
+                "from_user_id": user.id,
+                "from_display_name": user.display_name,
+                "pending_count": flag.pending_count,
+                "latest_seq": flag.latest_seq or 0,
+            },
+        )
+    return {
+        "status": "flagged",
+        "pending_count": flag.pending_count,
+        "latest_seq": flag.latest_seq or 0,
+        "acked_seq": flag.acked_seq or 0,
+    }
 
 
 @app.get("/api/chat/pending", response_model=list[ChatPendingItem])
@@ -571,7 +674,11 @@ def list_pending_chats(
     rows = (
         db.query(PendingChatFlag, User.display_name)
         .join(User, User.id == PendingChatFlag.from_user_id)
-        .filter(PendingChatFlag.to_user_id == user.id)
+        .filter(
+            PendingChatFlag.to_user_id == user.id,
+            PendingChatFlag.pending_count > 0,
+            User.status == "APPROVED",
+        )
         .order_by(PendingChatFlag.updated_at.desc())
         .all()
     )
@@ -581,24 +688,70 @@ def list_pending_chats(
             from_display_name=name,
             pending_count=flag.pending_count,
             online=realtime.is_online(flag.from_user_id),
+            latest_seq=flag.latest_seq or 0,
         )
         for flag, name in rows
+        if _is_flag_active(flag)
     ]
 
 
 @app.post("/api/chat/ack")
-def ack_pending_chat(
+async def ack_pending_chat(
     req: ChatAckRequest,
     user: User = Depends(require_approved_user),
     db: Session = Depends(get_db),
 ):
     from_id = req.from_user_id.strip().upper()
-    db.query(PendingChatFlag).filter(
-        PendingChatFlag.from_user_id == from_id,
-        PendingChatFlag.to_user_id == user.id,
-    ).delete(synchronize_session=False)
-    db.commit()
-    return {"status": "cleared"}
+    flag = (
+        db.query(PendingChatFlag)
+        .filter(PendingChatFlag.from_user_id == from_id, PendingChatFlag.to_user_id == user.id)
+        .first()
+    )
+    now = utc_now()
+    remaining_pending = 0
+    acked_seq = 0
+    status_text = "cleared"
+
+    if req.through_seq is not None and req.through_seq > 0:
+        if flag is None:
+            flag = PendingChatFlag(
+                from_user_id=from_id,
+                to_user_id=user.id,
+                pending_count=0,
+                latest_seq=0,
+                acked_seq=req.through_seq,
+                updated_at=now,
+            )
+            db.add(flag)
+            acked_seq = req.through_seq
+        else:
+            acked_seq = max(flag.acked_seq or 0, req.through_seq)
+            flag.acked_seq = acked_seq
+            if (flag.latest_seq or 0) <= acked_seq:
+                flag.pending_count = 0
+            else:
+                remaining_pending = flag.pending_count or 0
+                status_text = "partial"
+            flag.updated_at = now
+        db.commit()
+    elif flag is not None:
+        acked_seq = max(flag.acked_seq or 0, flag.latest_seq or 0)
+        flag.acked_seq = acked_seq
+        flag.pending_count = 0
+        flag.updated_at = now
+        db.commit()
+
+    if status_text == "cleared":
+        await realtime.notify_user(
+            user.id,
+            {
+                "type": "chat_acked",
+                "from_user_id": from_id,
+                "pending_count": 0,
+                "acked_seq": acked_seq,
+            },
+        )
+    return {"status": status_text, "pending_count": remaining_pending, "acked_seq": acked_seq}
 
 
 @app.post("/api/chat/sync-request", response_model=ChatSyncResponse)
@@ -615,6 +768,10 @@ async def request_chat_sync(
     )
     if is_friend is None:
         raise HTTPException(status_code=403, detail="Not a friend")
+
+    target = db.query(User).filter(User.id == peer_id, User.status == "APPROVED").first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Recipient unavailable")
 
     room_id = _chat_room_id(user.id, peer_id)
     await realtime.notify_user(
@@ -651,6 +808,13 @@ async def user_websocket(ws: WebSocket, token: str = Query(...)):
             if msg == "ping":
                 await ws.send_text("pong")
     except WebSocketDisconnect:
+        pass
+    except Exception:
+        try:
+            await ws.close(code=1011)
+        except Exception:
+            pass
+    finally:
         realtime.disconnect_user(user_id, ws)
 
 
@@ -677,8 +841,16 @@ async def webrtc_signaling(ws: WebSocket, invite_id: str, token: str = Query(...
     try:
         while True:
             data = await ws.receive_json()
-            await realtime.relay_signal(invite_id, user_id, data)
+            if isinstance(data, dict):
+                await realtime.relay_signal(invite_id, user_id, data)
     except WebSocketDisconnect:
+        pass
+    except Exception:
+        try:
+            await ws.close(code=1003)
+        except Exception:
+            pass
+    finally:
         realtime.leave_signal_room(invite_id, user_id, ws)
 
 
@@ -690,6 +862,10 @@ async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(
         await ws.close(code=4403)
         return
     peer_a, peer_b = parts[1].upper(), parts[2].upper()
+    canonical_room = _chat_room_id(peer_a, peer_b)
+    if room_id != canonical_room:
+        await ws.close(code=4403)
+        return
 
     db = SessionLocal()
     try:
@@ -710,13 +886,21 @@ async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(
     finally:
         db.close()
 
-    await realtime.join_signal_room(room_id, user_id, ws)
+    await realtime.join_signal_room(canonical_room, user_id, ws)
     try:
         while True:
             data = await ws.receive_json()
-            await realtime.relay_signal(room_id, user_id, data)
+            if isinstance(data, dict):
+                await realtime.relay_signal(canonical_room, user_id, data)
     except WebSocketDisconnect:
-        realtime.leave_signal_room(room_id, user_id, ws)
+        pass
+    except Exception:
+        try:
+            await ws.close(code=1003)
+        except Exception:
+            pass
+    finally:
+        realtime.leave_signal_room(canonical_room, user_id, ws)
 
 
 # --- Admin Panel (HTTP Basic Auth) ---
@@ -822,6 +1006,7 @@ async def admin_block_user(
     user.status = "BLOCKED"
     db.commit()
     await realtime.disconnect_all_user_sockets(uid, code=4403)
+    await realtime.disconnect_user_signal_rooms(uid, code=4403)
     return RedirectResponse(url="/admin", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -837,6 +1022,7 @@ async def admin_delete_user(
         raise HTTPException(status_code=404, detail="User not found")
 
     await realtime.disconnect_all_user_sockets(uid, code=4401)
+    await realtime.disconnect_user_signal_rooms(uid, code=4401)
     db.query(Friendship).filter(
         (Friendship.user_id == uid) | (Friendship.friend_id == uid)
     ).delete(synchronize_session=False)

@@ -181,7 +181,10 @@ private fun PlayWithMyApp(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> onlineViewModel.p2pManager.pauseCameraForBackground()
-                Lifecycle.Event.ON_START -> onlineViewModel.p2pManager.resumeCameraForForeground()
+                Lifecycle.Event.ON_START -> {
+                    onlineViewModel.p2pManager.resumeCameraForForeground()
+                    onlineViewModel.onAppForegrounded()
+                }
                 else -> Unit
             }
         }
