@@ -53,26 +53,31 @@ class ChessAi(
         val ordered = orderMoves(board, moves)
         val results = ArrayList<ScoredMove>(ordered.size)
 
-        var alpha = -INF
-        val beta = INF
+        var bestRootScore = -INF
 
         for (move in ordered) {
             val next = board.applyMove(move)
+            val betaInit = if (difficulty == AiDifficulty.EASY || bestRootScore == -INF) {
+                INF
+            } else {
+                // Keep window strictly wide enough for exact ties, while fail-low moves score <= bestRootScore - 1
+                -(bestRootScore - 1)
+            }
             val score = -negamax(
                 board = next,
                 depth = effectiveDepth - 1,
-                alphaInit = -beta,
-                betaInit = -alpha,
+                alphaInit = -INF,
+                betaInit = betaInit,
                 ply = 1,
                 useQuiescence = useQuiescence
             )
             results += ScoredMove(move, score)
-            if (difficulty != AiDifficulty.EASY && score > alpha) {
-                alpha = score
+            if (difficulty != AiDifficulty.EASY && score > bestRootScore) {
+                bestRootScore = score
             }
         }
 
-        // Re-sort strictly by score descending; EASY needs full scoring (alpha stays -INF above)
+        // Re-sort strictly by score descending; EASY needs full scoring (window stays [-INF, INF] above)
         return results.sortedByDescending { it.score }
     }
 
@@ -135,10 +140,13 @@ class ChessAi(
         val inCheck = MoveGenerator.isInCheck(board, board.turn)
         var alpha = alphaInit
         val beta = betaInit
+        var best = -INF
 
         if (!inCheck) {
             val standPat = evaluate(board, board.turn)
-            if (standPat >= beta) return beta
+            // Fail-soft: return standPat itself instead of beta so cutoffs never masquerade as mate scores
+            if (standPat >= beta) return standPat
+            best = standPat
             if (standPat > alpha) alpha = standPat
         }
         if (qDepth <= 0) {
@@ -162,10 +170,11 @@ class ChessAi(
                 betaInit = -alpha,
                 qDepth = qDepth - 1
             )
-            if (score >= beta) return beta
+            if (score >= beta) return score
+            if (score > best) best = score
             if (score > alpha) alpha = score
         }
-        return alpha
+        return best
     }
 
     private fun orderMoves(board: ChessBoard, moves: List<ChessMove>): List<ChessMove> =
