@@ -85,7 +85,7 @@ class OnlineApiAndNotificationTest {
     }
 
     @Test
-    fun chatNotifyPendingAckAndSyncRequestEndpoints() = runBlocking {
+    fun chatNotifyPendingAckAndSyncRequestEndpoints(): Unit = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"flagged","pending_count":2}"""))
         api.notifyPendingChat("tok", "xyz789", 2)
         assertEquals("/api/chat/notify", server.takeRequest().path)
@@ -111,7 +111,8 @@ class OnlineApiAndNotificationTest {
         assertTrue(sync.peerOnline)
 
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"cleared"}"""))
-        api.ackPendingChat("tok", "xyz789")
+        val ack = api.ackPendingChat("tok", "xyz789")
+        assertEquals("cleared", ack.status)
     }
 
     @Test

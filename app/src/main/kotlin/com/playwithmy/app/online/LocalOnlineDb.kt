@@ -179,7 +179,7 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
             val col = if (msg.direction == ChatDirection.OUT) "last_out_seq" else "last_in_seq"
             writableDatabase.execSQL(
                 "UPDATE chat_sync_state SET $col = MAX($col, ?) WHERE peer_id = ?",
-                arrayOf(effectiveSeq, peer)
+                arrayOf<Any>(effectiveSeq, peer)
             )
         }
         return rowId != -1L
@@ -227,7 +227,7 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
         val next = maxOf(nowMs, maxKnown + 1L)
         writableDatabase.execSQL(
             "UPDATE chat_sync_state SET last_out_seq = MAX(last_out_seq, ?) WHERE peer_id = ?",
-            arrayOf(next, peer)
+            arrayOf<Any>(next, peer)
         )
         return next
     }
@@ -284,12 +284,12 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
         if (latestSeq > 0L) {
             writableDatabase.execSQL(
                 "UPDATE chat_sync_state SET last_notified_seq = MAX(last_notified_seq, ?), last_notified_count = ? WHERE peer_id = ?",
-                arrayOf(latestSeq, pendingCount, peer)
+                arrayOf<Any>(latestSeq, pendingCount, peer)
             )
         } else {
             writableDatabase.execSQL(
                 "UPDATE chat_sync_state SET last_notified_count = MAX(last_notified_count, ?) WHERE peer_id = ?",
-                arrayOf(pendingCount, peer)
+                arrayOf<Any>(pendingCount, peer)
             )
         }
     }
@@ -300,7 +300,7 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
         ensureSyncStateRowLocked(peer)
         writableDatabase.execSQL(
             "UPDATE chat_sync_state SET last_acked_seq = MAX(last_acked_seq, ?), last_notified_count = 0 WHERE peer_id = ?",
-            arrayOf(ackedSeq, peer)
+            arrayOf<Any>(ackedSeq, peer)
         )
     }
 
