@@ -227,14 +227,21 @@ class OnlineSyncForegroundService : Service() {
         val pendingCount = runCatching { localDb.getTotalPendingOutgoingCount() }.getOrDefault(0)
         val notification = buildNotification(pendingCount = pendingCount)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.isSuccess
+        if (!ok) {
+            // Android 14/15+ can deny foreground dataSync start; fail gracefully instead of crashing the app
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
 
         if (syncJob == null || syncJob?.isActive != true) {

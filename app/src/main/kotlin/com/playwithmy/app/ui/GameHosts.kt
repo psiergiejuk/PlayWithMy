@@ -564,6 +564,101 @@ fun ChessGameHost(
 }
 
 @Composable
+fun JumpGameHost(
+    backLabel: String,
+    onExitToHub: () -> Unit,
+    viewModel: com.jumponly.app.ui.JumpViewModel = viewModel()
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val screen by viewModel.screen.collectAsStateWithLifecycle()
+    val selectedLevel by viewModel.selectedLevel.collectAsStateWithLifecycle()
+    val sessionToken by viewModel.sessionToken.collectAsStateWithLifecycle()
+    val strings = com.jumponly.app.ui.stringsFor(settings.language)
+
+    BackHandler {
+        if (screen == com.jumponly.app.ui.AppScreen.HOME) {
+            onExitToHub()
+        } else {
+            viewModel.navigateBack()
+        }
+    }
+
+    com.jumponly.app.ui.theme.JumpOnlyTheme(appTheme = settings.theme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (screen) {
+                com.jumponly.app.ui.AppScreen.HOME -> {
+                    com.jumponly.app.ui.HomeScreen(
+                        strings = strings,
+                        language = settings.language,
+                        selectedHero = settings.preferredHero,
+                        stats = stats,
+                        onSelectHero = { viewModel.selectHero(it) },
+                        onStartLevel = { viewModel.startLevel(it) },
+                        onOpenStats = { viewModel.navigateTo(com.jumponly.app.ui.AppScreen.STATS) },
+                        onOpenSettings = { viewModel.navigateTo(com.jumponly.app.ui.AppScreen.SETTINGS) }
+                    )
+                    BackToHubChip(
+                        label = backLabel,
+                        onClick = onExitToHub,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                com.jumponly.app.ui.AppScreen.GAME -> {
+                    val engine = androidx.compose.runtime.remember(sessionToken, selectedLevel, settings.preferredHero) {
+                        com.jumponly.core.JumpEngine(
+                            initialLevelIndex = selectedLevel,
+                            mode = com.jumponly.core.GameMode.SOLO,
+                            p1Character = settings.preferredHero
+                        )
+                    }
+                    com.jumponly.app.ui.GameScreen(
+                        engine = engine,
+                        strings = strings,
+                        localPlayerId = 1,
+                        soundEnabled = settings.soundEnabled,
+                        onToggleSound = {
+                            viewModel.updateSettings(settings.copy(soundEnabled = !settings.soundEnabled))
+                        },
+                        onBack = { viewModel.navigateBack() },
+                        onRestartLevel = {
+                            if (engine.status == com.jumponly.core.GameStatus.VICTORY) {
+                                engine.restartFromBeginning()
+                            } else {
+                                engine.restartRun()
+                            }
+                        },
+                        onNextLevel = { engine.nextLevel() },
+                        onLevelCleared = { idx, sc, c, sec ->
+                            viewModel.recordLevelClear(idx, sc, c, sec)
+                        }
+                    )
+                }
+
+                com.jumponly.app.ui.AppScreen.SETTINGS -> {
+                    com.jumponly.app.ui.SettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onUpdateSettings = { viewModel.updateSettings(it) }
+                    )
+                }
+
+                com.jumponly.app.ui.AppScreen.STATS -> {
+                    com.jumponly.app.ui.StatsScreen(
+                        stats = stats,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onResetStats = { viewModel.resetStats() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun DrawingGameHost(
     isPl: Boolean,
     hubTheme: com.playwithmy.app.data.HubTheme,

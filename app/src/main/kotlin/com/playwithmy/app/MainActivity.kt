@@ -48,6 +48,7 @@ import com.playwithmy.app.ui.BattleshipGameHost
 import com.playwithmy.app.ui.CheckersGameHost
 import com.playwithmy.app.ui.ChessGameHost
 import com.playwithmy.app.ui.DrawingGameHost
+import com.playwithmy.app.ui.JumpGameHost
 import com.playwithmy.app.ui.FourGameHost
 import com.playwithmy.app.ui.WowGameHost
 import com.playwithmy.app.ui.HubSettingsScreen
@@ -69,6 +70,7 @@ private enum class HubDestination {
     FOUR,
     CHECKERS,
     CHESS,
+    JUMP,
     DRAW,
     WOW,
     TICTACTOE,
@@ -326,6 +328,7 @@ private fun PlayWithMyApp(
                                 PlayWithMyGame.FOUR -> HubDestination.FOUR
                                 PlayWithMyGame.CHECKERS -> HubDestination.CHECKERS
                                 PlayWithMyGame.CHESS -> HubDestination.CHESS
+                                PlayWithMyGame.JUMP -> HubDestination.JUMP
                                 PlayWithMyGame.DRAW -> HubDestination.DRAW
                                 PlayWithMyGame.WOW -> HubDestination.WOW
                                 PlayWithMyGame.TICTACTOE -> HubDestination.TICTACTOE
@@ -377,6 +380,11 @@ private fun PlayWithMyApp(
                 )
 
                 HubDestination.CHESS -> ChessGameHost(
+                    backLabel = strings.backToHub,
+                    onExitToHub = { destination = HubDestination.HUB }
+                )
+
+                HubDestination.JUMP -> JumpGameHost(
                     backLabel = strings.backToHub,
                     onExitToHub = { destination = HubDestination.HUB }
                 )

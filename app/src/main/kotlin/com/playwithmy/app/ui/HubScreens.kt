@@ -63,6 +63,7 @@ enum class PlayWithMyGame {
     FOUR,
     CHECKERS,
     CHESS,
+    JUMP,
     DRAW,
     WOW,
     TICTACTOE,
@@ -319,6 +320,12 @@ fun PlayWithMyHubScreen(
                         title = strings.chessTitle,
                         desc = strings.chessDesc,
                         iconRes = R.drawable.ic_game_chess
+                    ),
+                    GameTileData(
+                        game = PlayWithMyGame.JUMP,
+                        title = strings.jumpTitle,
+                        desc = strings.jumpDesc,
+                        iconRes = R.drawable.ic_game_jump
                     ),
                     GameTileData(
                         game = PlayWithMyGame.DRAW,

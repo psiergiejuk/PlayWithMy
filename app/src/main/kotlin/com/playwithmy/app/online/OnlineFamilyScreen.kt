@@ -1036,7 +1036,13 @@ private fun SharedP2pLobbySection(
                 onSecondary = { requestLaunch(PlayWithMyGame.CHESS, OnlinePlayMode.USERS_VS_CPU) },
                 modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.weight(1f))
+            OnlineGameTileCard(
+                title = if (isPl) "Skoczki" else "Jump Bros",
+                iconRes = R.drawable.ic_game_jump,
+                primaryLabel = if (isPl) "Co-op (2 graczy)" else "Co-op (2 players)",
+                onPrimary = { requestLaunch(PlayWithMyGame.JUMP, OnlinePlayMode.COOP) },
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

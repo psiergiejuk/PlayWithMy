@@ -154,7 +154,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         registerNetworkCallback()
         startIncomingInvitesExpiryTicker()
         viewModelScope.launch(Dispatchers.IO) {
-            _chatSummaries.value = localDb.getChatSummaries()
+            runCatching { localDb.getChatSummaries() }
+                .onSuccess { _chatSummaries.value = it }
         }
         viewModelScope.launch {
             p2pManager.connectionState.collect { st ->
@@ -169,15 +170,18 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             repository.profileFlow.collect { current ->
                 if (current.isRegistered && current.isApproved) {
-                    openUserSocketIfNeeded(current.authToken)
+                    runCatching { openUserSocketIfNeeded(current.authToken) }
                     loadCachedAvatar(current.userId)
                     BackgroundSyncCoordinator.ensureDefaultWorkScheduled(getApplication())
-                    if (localDb.getTotalPendingOutgoingCount() > 0) {
+                    val pendingCount = withContext(Dispatchers.IO) {
+                        runCatching { localDb.getTotalPendingOutgoingCount() }.getOrDefault(0)
+                    }
+                    if (pendingCount > 0) {
                         BackgroundSyncCoordinator.ensurePendingDeliveryService(getApplication())
                     }
                     _activeChatPeerId.value?.let { openPeer ->
                         viewModelScope.launch(Dispatchers.IO) {
-                            triggerP2pChatSync(current.authToken, current.userId, openPeer)
+                            runCatching { triggerP2pChatSync(current.authToken, current.userId, openPeer) }
                         }
                     }
                 }

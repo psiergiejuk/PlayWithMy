@@ -1,0 +1,1294 @@
+package com.jumponly.core
+
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Pure JVM fixed-timestep physics & gameplay engine for Skoczki / Jump Bros.
+ * Zero Android dependencies — runs identically on JVM tests, Host, and Guest preview.
+ */
+class JumpEngine(
+    initialLevelIndex: Int = 1,
+    val mode: GameMode = GameMode.SOLO,
+    val p1Character: HeroCharacter = HeroCharacter.MILO,
+    val p2Character: HeroCharacter = HeroCharacter.LUMI,
+    initialScore: Int = 0,
+    initialCoins: Int = 0,
+    initialLives: Int = if (mode == GameMode.COOP_ONLINE) 5 else 3
+) {
+    var level: LevelDef = Levels.byIndex(initialLevelIndex)
+        private set
+
+    lateinit var tiles: Array<Array<TileType>>
+        private set
+
+    var players: MutableList<PlayerEntity> = mutableListOf()
+        private set
+
+    var enemies: MutableList<EnemyEntity> = mutableListOf()
+        private set
+
+    var items: MutableList<ItemEntity> = mutableListOf()
+        private set
+
+    var fireballs: MutableList<FireballEntity> = mutableListOf()
+        private set
+
+    var platforms: MutableList<MovingPlatform> = mutableListOf()
+        private set
+
+    var particles: MutableList<Particle> = mutableListOf()
+        private set
+
+    var popups: MutableList<FloatingPopup> = mutableListOf()
+        private set
+
+    var bumps: MutableList<BumpEffect> = mutableListOf()
+        private set
+
+    var status: GameStatus = GameStatus.PLAYING
+        private set
+
+    var score: Int = initialScore
+        private set
+
+    var coins: Int = initialCoins
+        private set
+
+    var lives: Int = initialLives
+        private set
+
+    var timeLeft: Float = 180f
+        private set
+
+    var elapsedTime: Float = 0f
+        private set
+
+    var bossDefeated: Boolean = false
+        private set
+
+    var axeTriggered: Boolean = false
+        private set
+
+    private var bridgeCollapseTimer = 0f
+    private var nextEntityId = 1
+    private val pendingSounds = mutableListOf<SoundEvent>()
+
+    init {
+        loadLevel(initialLevelIndex, keepPowerForms = false)
+    }
+
+    fun drainSoundEvents(): List<SoundEvent> {
+        if (pendingSounds.isEmpty()) return emptyList()
+        val copy = pendingSounds.toList()
+        pendingSounds.clear()
+        return copy
+    }
+
+    fun loadLevel(index: Int, keepPowerForms: Boolean = true) {
+        val oldP1Form = players.getOrNull(0)?.form ?: PowerForm.SMALL
+        val oldP2Form = players.getOrNull(1)?.form ?: PowerForm.SMALL
+
+        level = Levels.byIndex(index)
+        tiles = Array(level.height) { r ->
+            Array(level.width) { c ->
+                Levels.charToTile(level.rows[r][c])
+            }
+        }
+        enemies.clear()
+        items.clear()
+        fireballs.clear()
+        particles.clear()
+        popups.clear()
+        bumps.clear()
+        platforms.clear()
+
+        var p1x = 2f
+        var p1y = 10f
+        var p2x = 4f
+        var p2y = 10f
+
+        for (r in 0 until level.height) {
+            for (c in 0 until level.width) {
+                when (level.rows[r][c]) {
+                    'P' -> { p1x = c.toFloat(); p1y = (r + 1) - 0.90f }
+                    'Q' -> { p2x = c.toFloat(); p2y = (r + 1) - 0.90f }
+                    'o' -> items += ItemEntity(nextEntityId++, ItemKind.COIN, c + 0.15f, r + 0.15f)
+                    'g' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SHROOMLING,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED
+                    )
+                    't' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SHELLBACK,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED * 0.9f
+                    )
+                    'h' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.HOPPER,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED * 0.7f
+                    )
+                    'X' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.BOSS,
+                        x = c.toFloat(), y = (r + 1) - 1.55f, vx = -2.2f, hp = 3
+                    )
+                }
+            }
+        }
+
+        level.platforms.forEach { spec ->
+            platforms += MovingPlatform(
+                id = nextEntityId++,
+                x = spec.startX,
+                y = spec.startY,
+                width = spec.width,
+                startX = spec.startX,
+                startY = spec.startY,
+                endX = spec.endX,
+                endY = spec.endY,
+                speed = spec.speed
+            )
+        }
+
+        val p1Form = if (keepPowerForms) oldP1Form else PowerForm.SMALL
+        val p1 = PlayerEntity(
+            id = 1,
+            character = p1Character,
+            x = p1x,
+            y = p1y,
+            form = p1Form
+        )
+        if (p1Form != PowerForm.SMALL) p1.y = (floor(p1y + 0.90f) - p1.height)
+
+        players = mutableListOf(p1)
+        if (mode == GameMode.COOP_ONLINE) {
+            val p2Form = if (keepPowerForms) oldP2Form else PowerForm.SMALL
+            val p2 = PlayerEntity(
+                id = 2,
+                character = p2Character,
+                x = p2x,
+                y = p2y,
+                form = p2Form
+            )
+            if (p2Form != PowerForm.SMALL) p2.y = (floor(p2y + 0.90f) - p2.height)
+            players += p2
+        }
+
+        timeLeft = level.timeLimitSec.toFloat()
+        elapsedTime = 0f
+        bossDefeated = false
+        axeTriggered = false
+        bridgeCollapseTimer = 0f
+        status = GameStatus.PLAYING
+    }
+
+    fun restartRun() {
+        score = 0
+        coins = 0
+        lives = if (mode == GameMode.COOP_ONLINE) 5 else 3
+        loadLevel(level.index, keepPowerForms = false)
+    }
+
+    fun restartFromBeginning() {
+        score = 0
+        coins = 0
+        lives = if (mode == GameMode.COOP_ONLINE) 5 else 3
+        loadLevel(1, keepPowerForms = false)
+    }
+
+    fun nextLevel() {
+        if (level.index < Levels.ALL.size) {
+            loadLevel(level.index + 1, keepPowerForms = true)
+        } else {
+            status = GameStatus.VICTORY
+        }
+    }
+
+    fun togglePause() {
+        if (status == GameStatus.PLAYING) status = GameStatus.PAUSED
+        else if (status == GameStatus.PAUSED) status = GameStatus.PLAYING
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (paused && status == GameStatus.PLAYING) status = GameStatus.PAUSED
+        else if (!paused && status == GameStatus.PAUSED) status = GameStatus.PLAYING
+    }
+
+    fun teleportToPartner(playerId: Int) {
+        if (mode != GameMode.COOP_ONLINE || status != GameStatus.PLAYING) return
+        val me = players.firstOrNull { it.id == playerId } ?: return
+        val partner = players.firstOrNull { it.id != playerId && it.alive && !it.bubbled } ?: return
+        me.x = partner.x
+        me.y = (partner.y - 1.2f).coerceAtLeast(1f)
+        me.vx = 0f
+        me.vy = 0f
+        me.bubbled = false
+        me.hurtTimer = 1.2f
+        emitSound(SoundEvent.RESCUE)
+        spawnPopup(me.centerX, me.y, "POP!", 0xFF67E8F9)
+    }
+
+    fun tileAt(row: Int, col: Int): TileType {
+        if (row < 0) return TileType.EMPTY
+        if (row >= level.height) return TileType.EMPTY
+        if (col < 0 || col >= level.width) return TileType.CASTLE_BLOCK
+        return tiles[row][col]
+    }
+
+    fun step(dtRaw: Float, p1Input: PlayerInput, p2Input: PlayerInput = PlayerInput.IDLE) {
+        if (status != GameStatus.PLAYING) return
+        val dt = dtRaw.coerceIn(0f, 0.05f)
+        if (dt <= 0f) return
+
+        elapsedTime += dt
+        timeLeft = (timeLeft - dt).coerceAtLeast(0f)
+
+        updatePlatforms(dt)
+        updateBumps(dt)
+
+        if (axeTriggered) {
+            bridgeCollapseTimer -= dt
+            if (bridgeCollapseTimer <= 0f) {
+                bridgeCollapseTimer = 0.08f
+                collapseNextBridgeTile()
+            }
+        }
+
+        val inputs = listOf(p1Input, p2Input)
+        for (i in players.indices) {
+            val player = players[i]
+            val input = inputs.getOrElse(i) { PlayerInput.IDLE }
+            updatePlayer(player, input, dt)
+        }
+
+        // Check co-op rescue bubble popping when alive partner touches bubbled player
+        if (mode == GameMode.COOP_ONLINE && players.size == 2) {
+            val a = players[0]
+            val b = players[1]
+            checkBubbleRescue(a, b)
+            checkBubbleRescue(b, a)
+        }
+
+        updateEnemies(dt)
+        updateItems(dt)
+        updateFireballs(dt)
+        updateParticlesAndPopups(dt)
+
+        if (timeLeft <= 0f) {
+            players.filter { it.alive && !it.bubbled }.forEach { losePlayerLife(it, fallOut = true) }
+        }
+
+        checkVictoryAndGameOver()
+    }
+
+    private fun updatePlatforms(dt: Float) {
+        for (p in platforms) {
+            val prevX = p.x
+            val prevY = p.y
+            val dist = sqrt((p.endX - p.startX) * (p.endX - p.startX) + (p.endY - p.startY) * (p.endY - p.startY))
+            if (dist > 0.01f) {
+                p.t += (p.speed / dist) * dt * p.dir
+                if (p.t >= 1f) {
+                    p.t = 1f
+                    p.dir = -1
+                } else if (p.t <= 0f) {
+                    p.t = 0f
+                    p.dir = 1
+                }
+                p.x = p.startX + (p.endX - p.startX) * p.t
+                p.y = p.startY + (p.endY - p.startY) * p.t
+            }
+            p.dx = p.x - prevX
+            p.dy = p.y - prevY
+        }
+    }
+
+    private fun updateBumps(dt: Float) {
+        val it = bumps.iterator()
+        while (it.hasNext()) {
+            val b = it.next()
+            b.timer -= dt
+            if (b.timer <= 0f) it.remove()
+        }
+    }
+
+    private fun updatePlayer(p: PlayerEntity, input: PlayerInput, dt: Float) {
+        if (!p.alive || p.reachedGoal) return
+
+        p.animTime += dt
+        if (p.hurtTimer > 0f) p.hurtTimer = (p.hurtTimer - dt).coerceAtLeast(0f)
+        if (p.starTimer > 0f) p.starTimer = (p.starTimer - dt).coerceAtLeast(0f)
+        if (p.fireCooldown > 0f) p.fireCooldown = (p.fireCooldown - dt).coerceAtLeast(0f)
+
+        // Co-op rescue bubble floats gently toward partner
+        if (p.bubbled) {
+            p.bubbleTimer += dt
+            val partner = players.firstOrNull { it.id != p.id && it.alive && !it.bubbled }
+            if (partner != null) {
+                val tx = partner.x - p.x
+                val ty = (partner.y - 1.4f) - p.y
+                p.x += tx * (dt * 2.2f)
+                p.y += ty * (dt * 2.2f)
+                if (p.bubbleTimer > 6.5f && abs(tx) < 1.5f) {
+                    popBubble(p)
+                }
+            }
+            p.prevJumpHeld = input.jumpHeld
+            p.prevFirePressed = input.firePressed
+            return
+        }
+
+        val jumpJustPressed = input.jumpHeld && !p.prevJumpHeld
+        val fireJustPressed = input.firePressed && !p.prevFirePressed
+        p.prevJumpHeld = input.jumpHeld
+        p.prevFirePressed = input.firePressed
+
+        // Horizontal movement
+        val maxSpeed = if (input.runHeld) RUN_SPEED else WALK_SPEED
+        val moveDir = (if (input.right) 1f else 0f) - (if (input.left) 1f else 0f)
+        if (moveDir != 0f) {
+            p.facingRight = moveDir > 0f
+            val accel = if (p.onGround) GROUND_ACCEL else AIR_ACCEL
+            p.vx += moveDir * accel * dt
+            if (abs(p.vx) > maxSpeed) {
+                p.vx = if (p.vx > 0f) maxSpeed else -maxSpeed
+            }
+        } else {
+            val decel = if (p.onGround) GROUND_FRICTION else AIR_FRICTION
+            if (abs(p.vx) <= decel * dt) p.vx = 0f
+            else p.vx -= (if (p.vx > 0f) 1f else -1f) * decel * dt
+        }
+
+        // Coyote & jump buffering
+        if (p.onGround) p.coyoteTimer = COYOTE_TIME else p.coyoteTimer = (p.coyoteTimer - dt).coerceAtLeast(0f)
+        if (jumpJustPressed) p.jumpBufferTimer = JUMP_BUFFER_TIME else p.jumpBufferTimer = (p.jumpBufferTimer - dt).coerceAtLeast(0f)
+
+        if (p.jumpBufferTimer > 0f && p.coyoteTimer > 0f) {
+            p.vy = JUMP_VY
+            p.onGround = false
+            p.coyoteTimer = 0f
+            p.jumpBufferTimer = 0f
+            emitSound(SoundEvent.JUMP)
+        }
+
+        // Variable jump height (short hop when releasing jump while moving up)
+        if (!input.jumpHeld && p.vy < -5.5f) {
+            p.vy *= 0.86f
+        }
+
+        // Fireball shooting when FIRE form
+        if (fireJustPressed && p.form == PowerForm.FIRE && p.fireCooldown <= 0f) {
+            val activePlayerFireballs = fireballs.count { !it.fromBoss }
+            if (activePlayerFireballs < 4) {
+                p.fireCooldown = 0.25f
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = false,
+                    x = if (p.facingRight) p.x + p.width else p.x - 0.35f,
+                    y = p.y + p.height * 0.4f,
+                    vx = if (p.facingRight) 12.5f else -12.5f,
+                    vy = 1.5f
+                )
+                emitSound(SoundEvent.FIREBALL)
+            }
+        }
+
+        // Gravity
+        val grav = if (p.vy > 0f) GRAVITY * 1.15f else GRAVITY
+        p.vy = (p.vy + grav * dt).coerceAtMost(MAX_FALL_SPEED)
+
+        // Move X and resolve solid walls
+        val prevBottom = p.y + p.height
+        p.x += p.vx * dt
+        p.x = p.x.coerceIn(0f, (level.width - p.width).coerceAtLeast(0f))
+        resolveHorizontalTiles(p)
+
+        // Move Y and resolve solid + one-way platforms
+        p.onGround = false
+        p.y += p.vy * dt
+        resolveVerticalTiles(p, prevBottom)
+        resolveMovingPlatforms(p, prevBottom)
+
+        // Check tiles overlapped for coins/hazards/goal
+        checkPlayerTileInteractions(p)
+
+        // Pit fall
+        if (p.y > level.height + 1.5f) {
+            losePlayerLife(p, fallOut = true)
+        }
+    }
+
+    private fun resolveHorizontalTiles(p: PlayerEntity) {
+        val topRow = floor(p.y + 0.05f).toInt()
+        val botRow = floor(p.y + p.height - 0.05f).toInt()
+
+        if (p.vx > 0f) {
+            val rightCol = floor(p.x + p.width).toInt()
+            for (r in topRow..botRow) {
+                if (tileAt(r, rightCol).solid) {
+                    p.x = rightCol - p.width
+                    p.vx = 0f
+                    break
+                }
+            }
+        } else if (p.vx < 0f) {
+            val leftCol = floor(p.x).toInt()
+            for (r in topRow..botRow) {
+                if (tileAt(r, leftCol).solid) {
+                    p.x = leftCol + 1f
+                    p.vx = 0f
+                    break
+                }
+            }
+        }
+    }
+
+    private fun resolveVerticalTiles(p: PlayerEntity, prevBottom: Float) {
+        val leftCol = floor(p.x + 0.06f).toInt()
+        val rightCol = floor(p.x + p.width - 0.06f).toInt()
+
+        if (p.vy >= 0f) {
+            val botRow = floor(p.y + p.height).toInt()
+            for (c in leftCol..rightCol) {
+                val t = tileAt(botRow, c)
+                if (t.solid) {
+                    p.y = botRow - p.height
+                    if (t == TileType.SPRING) {
+                        p.vy = SPRING_VY
+                        p.onGround = false
+                        emitSound(SoundEvent.SPRING)
+                        spawnParticles(c + 0.5f, botRow.toFloat(), 0xFF38BDF8, 6)
+                    } else {
+                        p.vy = 0f
+                        p.onGround = true
+                    }
+                    break
+                } else if (t.oneWay && prevBottom <= botRow + 0.16f) {
+                    p.y = botRow - p.height
+                    p.vy = 0f
+                    p.onGround = true
+                    break
+                }
+            }
+        } else {
+            val topRow = floor(p.y).toInt()
+            var hitCol = -1
+            var bestDist = Float.MAX_VALUE
+            for (c in leftCol..rightCol) {
+                if (tileAt(topRow, c).solid) {
+                    val dist = abs((c + 0.5f) - p.centerX)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        hitCol = c
+                    }
+                }
+            }
+            if (hitCol >= 0) {
+                p.y = topRow + 1f
+                p.vy = 1.2f
+                bumpTile(p, topRow, hitCol)
+            }
+        }
+    }
+
+    private fun resolveMovingPlatforms(p: PlayerEntity, prevBottom: Float) {
+        if (p.vy < 0f) return
+        for (plat in platforms) {
+            val overlapsX = p.x + p.width > plat.x + 0.05f && p.x < plat.x + plat.width - 0.05f
+            if (overlapsX && prevBottom <= plat.y + 0.25f && p.y + p.height >= plat.y) {
+                p.y = plat.y - p.height
+                p.x = (p.x + plat.dx).coerceIn(0f, level.width - p.width)
+                p.vy = 0f
+                p.onGround = true
+                return
+            }
+        }
+    }
+
+    private fun bumpTile(p: PlayerEntity, row: Int, col: Int) {
+        if (row !in 0 until level.height || col !in 0 until level.width) return
+        val tile = tiles[row][col]
+        when (tile) {
+            TileType.QUESTION_COIN -> {
+                tiles[row][col] = TileType.USED_BLOCK
+                bumps += BumpEffect(row, col)
+                addCoin(col + 0.5f, row - 0.4f)
+            }
+            TileType.QUESTION_POWER -> {
+                tiles[row][col] = TileType.USED_BLOCK
+                bumps += BumpEffect(row, col)
+                val spawnKind = if (p.form == PowerForm.SMALL) ItemKind.MUSHROOM else ItemKind.FIRE_ORB
+                items += ItemEntity(
+                    id = nextEntityId++,
+                    kind = spawnKind,
+                    x = col + 0.1f,
+                    y = row - 0.05f,
+                    vx = if (spawnKind == ItemKind.MUSHROOM) 2.2f else 0f,
+                    riseTimer = 0.35f
+                )
+                emitSound(SoundEvent.BUMP)
+            }
+            TileType.QUESTION_STAR -> {
+                tiles[row][col] = TileType.USED_BLOCK
+                bumps += BumpEffect(row, col)
+                items += ItemEntity(
+                    id = nextEntityId++,
+                    kind = ItemKind.STAR,
+                    x = col + 0.1f,
+                    y = row - 0.05f,
+                    vx = 3.2f,
+                    vy = -6f,
+                    riseTimer = 0.3f
+                )
+                emitSound(SoundEvent.BUMP)
+            }
+            TileType.QUESTION_ONEUP -> {
+                tiles[row][col] = TileType.USED_BLOCK
+                bumps += BumpEffect(row, col)
+                items += ItemEntity(
+                    id = nextEntityId++,
+                    kind = ItemKind.ONE_UP,
+                    x = col + 0.1f,
+                    y = row - 0.05f,
+                    vx = 2.4f,
+                    riseTimer = 0.35f
+                )
+                emitSound(SoundEvent.BUMP)
+            }
+            TileType.BRICK -> {
+                if (p.form != PowerForm.SMALL) {
+                    tiles[row][col] = TileType.EMPTY
+                    score += 50
+                    emitSound(SoundEvent.BREAK_BRICK)
+                    spawnParticles(col + 0.5f, row + 0.5f, 0xFFB45309, 10)
+                } else {
+                    bumps += BumpEffect(row, col)
+                    emitSound(SoundEvent.BUMP)
+                }
+            }
+            else -> emitSound(SoundEvent.BUMP)
+        }
+        // Knock enemies standing right on top of the bumped block
+        for (e in enemies) {
+            if (!e.alive || e.kind == EnemyKind.BOSS) continue
+            if (e.x + e.width > col && e.x < col + 1f && abs((e.y + e.height) - row) < 0.35f) {
+                defeatEnemy(e, bonus = 200)
+            }
+        }
+    }
+
+    private fun checkPlayerTileInteractions(p: PlayerEntity) {
+        val leftCol = floor(p.x + 0.05f).toInt()
+        val rightCol = floor(p.x + p.width - 0.05f).toInt()
+        val topRow = floor(p.y + 0.05f).toInt()
+        val botRow = floor(p.y + p.height - 0.05f).toInt()
+
+        for (r in topRow..botRow) {
+            for (c in leftCol..rightCol) {
+                when (tileAt(r, c)) {
+                    TileType.LAVA -> {
+                        losePlayerLife(p, fallOut = true)
+                        return
+                    }
+                    TileType.SPIKES -> {
+                        damagePlayer(p)
+                    }
+                    TileType.FLAGPOLE, TileType.FLAG_TOP -> {
+                        if (!p.reachedGoal) {
+                            p.reachedGoal = true
+                            val bonus = ((level.height - r).coerceAtLeast(1)) * 100
+                            score += bonus + (timeLeft.toInt() * 5)
+                            spawnPopup(p.centerX, p.y, "+$bonus", 0xFFFDE047)
+                            emitSound(SoundEvent.LEVEL_CLEAR)
+                        }
+                    }
+                    TileType.AXE -> {
+                        if (!axeTriggered) {
+                            axeTriggered = true
+                            bossDefeated = true
+                            tiles[r][c] = TileType.EMPTY
+                            bridgeCollapseTimer = 0.06f
+                            emitSound(SoundEvent.AXE_DROP)
+                            spawnParticles(c + 0.5f, r + 0.5f, 0xFFFACC15, 14)
+                            score += 1000
+                            spawnPopup(c + 0.5f, r - 0.4f, "+1000", 0xFFFACC15)
+                            enemies.filter { it.kind == EnemyKind.BOSS && it.alive }.forEach {
+                                it.alive = false
+                                spawnParticles(it.x + it.width / 2f, it.y + it.height / 2f, 0xFFEF4444, 18)
+                            }
+                            players.filter { it.alive }.forEach { it.reachedGoal = true }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun collapseNextBridgeTile() {
+        for (r in 0 until level.height) {
+            for (c in level.width - 1 downTo 0) {
+                if (tiles[r][c] == TileType.BRIDGE) {
+                    tiles[r][c] = TileType.EMPTY
+                    spawnParticles(c + 0.5f, r + 0.5f, 0xFF92400E, 6)
+                    return
+                }
+            }
+        }
+    }
+
+    private fun updateEnemies(dt: Float) {
+        val it = enemies.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (!e.alive) {
+                it.remove()
+                continue
+            }
+            if (e.squashTimer > 0f) {
+                e.squashTimer -= dt
+                if (e.squashTimer <= 0f) it.remove()
+                continue
+            }
+
+            e.animTime += dt
+            e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
+
+            if (e.kind == EnemyKind.BOSS) {
+                updateBoss(e, dt)
+            } else {
+                if (e.kind == EnemyKind.HOPPER && abs(e.vy) < 0.05f && onSolidGround(e)) {
+                    e.actionTimer -= dt
+                    if (e.actionTimer <= 0f) {
+                        e.vy = -10.5f
+                        e.actionTimer = 1.4f
+                    }
+                }
+                moveEnemyWithCollisions(e, dt)
+            }
+
+            // Moving shell knocks out other enemies
+            if (e.kind == EnemyKind.SHELLBACK && e.inShell && e.shellMoving) {
+                for (other in enemies) {
+                    if (other.id == e.id || !other.alive || other.squashTimer > 0f) continue
+                    if (overlaps(e.x, e.y, e.width, e.height, other.x, other.y, other.width, other.height)) {
+                        if (other.kind == EnemyKind.BOSS) {
+                            hitBoss(other)
+                            e.vx = -e.vx
+                        } else {
+                            defeatEnemy(other, bonus = 200)
+                        }
+                    }
+                }
+            }
+
+            // Check enemy vs players
+            for (p in players) {
+                if (!p.alive || p.bubbled || p.reachedGoal) continue
+                if (!overlaps(p.x, p.y, p.width, p.height, e.x, e.y, e.width, e.height)) continue
+
+                if (p.starTimer > 0f) {
+                    if (e.kind == EnemyKind.BOSS) hitBoss(e) else defeatEnemy(e, bonus = 300)
+                    continue
+                }
+
+                val isStomp = p.vy > 0f && (p.y + p.height - p.vy * dt) <= e.y + e.height * 0.55f
+                if (isStomp) {
+                    p.vy = -11.8f
+                    if (e.kind == EnemyKind.BOSS) {
+                        hitBoss(e)
+                    } else if (e.kind == EnemyKind.SHELLBACK && !e.inShell) {
+                        e.inShell = true
+                        e.shellMoving = false
+                        e.vx = 0f
+                        e.height = 0.62f
+                        e.y += 0.2f
+                        score += 100
+                        emitSound(SoundEvent.STOMP)
+                        spawnPopup(e.x + e.width / 2f, e.y, "+100", 0xFFFDE047)
+                    } else if (e.kind == EnemyKind.SHELLBACK && e.inShell && !e.shellMoving) {
+                        e.shellMoving = true
+                        e.vx = if (p.centerX < e.x + e.width / 2f) SHELL_SPEED else -SHELL_SPEED
+                        emitSound(SoundEvent.STOMP)
+                    } else {
+                        defeatEnemy(e, bonus = 100)
+                    }
+                } else if (e.kind == EnemyKind.SHELLBACK && e.inShell && !e.shellMoving) {
+                    e.shellMoving = true
+                    e.vx = if (p.centerX < e.x + e.width / 2f) SHELL_SPEED else -SHELL_SPEED
+                    p.x += if (e.vx > 0f) -0.25f else 0.25f
+                    emitSound(SoundEvent.BUMP)
+                } else {
+                    damagePlayer(p)
+                }
+            }
+
+            if (e.y > level.height + 2f) {
+                if (e.kind == EnemyKind.BOSS) {
+                    bossDefeated = true
+                    players.filter { it.alive }.forEach { it.reachedGoal = true }
+                }
+                e.alive = false
+            }
+        }
+    }
+
+    private fun updateBoss(boss: EnemyEntity, dt: Float) {
+        boss.facingRight = players.firstOrNull { it.alive }?.let { it.centerX > boss.x + boss.width / 2f } ?: false
+        moveEnemyWithCollisions(boss, dt)
+        boss.actionTimer -= dt
+        if (boss.actionTimer <= 0f) {
+            boss.actionTimer = 2.1f
+            if (onSolidGround(boss)) {
+                boss.vy = -10.0f
+            }
+            val dir = if (boss.facingRight) 1f else -1f
+            fireballs += FireballEntity(
+                id = nextEntityId++,
+                fromBoss = true,
+                x = if (dir > 0f) boss.x + boss.width else boss.x - 0.5f,
+                y = boss.y + boss.height * 0.45f,
+                vx = dir * 6.8f,
+                vy = 0f,
+                life = 4.0f
+            )
+            emitSound(SoundEvent.FIREBALL)
+        }
+    }
+
+    private fun hitBoss(boss: EnemyEntity) {
+        boss.hp -= 1
+        emitSound(SoundEvent.BOSS_HIT)
+        spawnParticles(boss.x + boss.width / 2f, boss.y + boss.height / 2f, 0xFFF97316, 12)
+        if (boss.hp <= 0) {
+            boss.alive = false
+            bossDefeated = true
+            score += 2000
+            spawnPopup(boss.x + boss.width / 2f, boss.y, "+2000!", 0xFFFDE047)
+            emitSound(SoundEvent.LEVEL_CLEAR)
+            players.filter { it.alive }.forEach { it.reachedGoal = true }
+        }
+    }
+
+    private fun moveEnemyWithCollisions(e: EnemyEntity, dt: Float) {
+        e.x += e.vx * dt
+        val topRow = floor(e.y + 0.08f).toInt()
+        val botRow = floor(e.y + e.height - 0.08f).toInt()
+        if (e.vx > 0f) {
+            val col = floor(e.x + e.width).toInt()
+            if ((topRow..botRow).any { tileAt(it, col).solid }) {
+                e.x = col - e.width
+                e.vx = -e.vx
+            }
+        } else if (e.vx < 0f) {
+            val col = floor(e.x).toInt()
+            if ((topRow..botRow).any { tileAt(it, col).solid }) {
+                e.x = col + 1f
+                e.vx = -e.vx
+            }
+        }
+        e.facingRight = e.vx > 0f
+
+        e.y += e.vy * dt
+        val leftCol = floor(e.x + 0.08f).toInt()
+        val rightCol = floor(e.x + e.width - 0.08f).toInt()
+        if (e.vy >= 0f) {
+            val bot = floor(e.y + e.height).toInt()
+            if ((leftCol..rightCol).any { tileAt(bot, it).solid }) {
+                e.y = bot - e.height
+                e.vy = 0f
+            }
+        }
+    }
+
+    private fun onSolidGround(e: EnemyEntity): Boolean {
+        val bot = floor(e.y + e.height + 0.08f).toInt()
+        val leftCol = floor(e.x + 0.1f).toInt()
+        val rightCol = floor(e.x + e.width - 0.1f).toInt()
+        return (leftCol..rightCol).any { tileAt(bot, it).solid }
+    }
+
+    private fun defeatEnemy(e: EnemyEntity, bonus: Int) {
+        if (e.squashTimer > 0f || !e.alive) return
+        e.squashTimer = 0.25f
+        e.vx = 0f
+        score += bonus
+        emitSound(SoundEvent.STOMP)
+        spawnPopup(e.x + e.width / 2f, e.y, "+$bonus", 0xFFFDE047)
+        spawnParticles(e.x + e.width / 2f, e.y + e.height / 2f, 0xFFD97706, 6)
+    }
+
+    private fun updateItems(dt: Float) {
+        val it = items.iterator()
+        while (it.hasNext()) {
+            val item = it.next()
+            if (!item.alive) {
+                it.remove()
+                continue
+            }
+
+            if (item.riseTimer > 0f) {
+                item.riseTimer -= dt
+                item.y -= dt * 2.5f
+                continue
+            }
+
+            if (item.kind != ItemKind.COIN && item.kind != ItemKind.FIRE_ORB) {
+                item.vy = (item.vy + GRAVITY * 0.7f * dt).coerceAtMost(MAX_FALL_SPEED)
+                item.x += item.vx * dt
+                val col = floor(if (item.vx > 0f) item.x + 0.75f else item.x).toInt()
+                if (tileAt(floor(item.y + 0.35f).toInt(), col).solid) {
+                    item.vx = -item.vx
+                }
+                item.y += item.vy * dt
+                val bot = floor(item.y + 0.78f).toInt()
+                if (item.vy >= 0f && (tileAt(bot, floor(item.x + 0.15f).toInt()).solid || tileAt(bot, floor(item.x + 0.6f).toInt()).solid)) {
+                    item.y = bot - 0.78f
+                    item.vy = if (item.kind == ItemKind.STAR) -10.5f else 0f
+                }
+            }
+
+            // Collect check
+            for (p in players) {
+                if (!p.alive || p.bubbled) continue
+                if (overlaps(p.x, p.y, p.width, p.height, item.x, item.y, 0.72f, 0.72f)) {
+                    collectItem(p, item)
+                    item.alive = false
+                    break
+                }
+            }
+            if (item.y > level.height + 2f) item.alive = false
+        }
+    }
+
+    private fun collectItem(p: PlayerEntity, item: ItemEntity) {
+        when (item.kind) {
+            ItemKind.COIN -> addCoin(item.x + 0.35f, item.y)
+            ItemKind.MUSHROOM -> {
+                if (p.form == PowerForm.SMALL) {
+                    val bottom = p.y + p.height
+                    p.form = PowerForm.BIG
+                    p.y = bottom - p.height
+                }
+                score += 1000
+                emitSound(SoundEvent.POWER_UP)
+                spawnPopup(p.centerX, p.y, "+1000", 0xFF86EFAC)
+            }
+            ItemKind.FIRE_ORB -> {
+                val bottom = p.y + p.height
+                p.form = PowerForm.FIRE
+                p.y = bottom - p.height
+                score += 1000
+                emitSound(SoundEvent.POWER_UP)
+                spawnPopup(p.centerX, p.y, "FIRE!", 0xFFFDBA74)
+            }
+            ItemKind.STAR -> {
+                p.starTimer = 9.0f
+                score += 1000
+                emitSound(SoundEvent.POWER_UP)
+                spawnPopup(p.centerX, p.y, "STAR!", 0xFFFDE047)
+            }
+            ItemKind.ONE_UP -> {
+                lives += 1
+                emitSound(SoundEvent.ONE_UP)
+                spawnPopup(p.centerX, p.y, "1UP!", 0xFF4ADE80)
+            }
+        }
+    }
+
+    private fun addCoin(x: Float, y: Float) {
+        coins += 1
+        score += 100
+        emitSound(SoundEvent.COIN)
+        spawnPopup(x, y, "+100", 0xFFFDE047)
+        spawnParticles(x, y, 0xFFFACC15, 5)
+        if (coins % 50 == 0) {
+            lives += 1
+            emitSound(SoundEvent.ONE_UP)
+            spawnPopup(x, y - 0.6f, "1UP!", 0xFF4ADE80)
+        }
+    }
+
+    private fun updateFireballs(dt: Float) {
+        val it = fireballs.iterator()
+        while (it.hasNext()) {
+            val fb = it.next()
+            fb.life -= dt
+            if (fb.life <= 0f || !fb.alive) {
+                it.remove()
+                continue
+            }
+            fb.x += fb.vx * dt
+            if (!fb.fromBoss) {
+                fb.vy = (fb.vy + GRAVITY * 0.8f * dt).coerceAtMost(12f)
+                fb.y += fb.vy * dt
+                val bot = floor(fb.y + 0.35f).toInt()
+                val col = floor(fb.x + 0.18f).toInt()
+                if (tileAt(bot, col).solid && fb.vy > 0f) {
+                    fb.y = bot - 0.35f
+                    fb.vy = -8.5f
+                }
+                if (tileAt(floor(fb.y + 0.15f).toInt(), col).solid) {
+                    spawnParticles(fb.x, fb.y, 0xFFF97316, 4)
+                    it.remove()
+                    continue
+                }
+                var hit = false
+                for (e in enemies) {
+                    if (!e.alive || e.squashTimer > 0f) continue
+                    if (overlaps(fb.x, fb.y, 0.35f, 0.35f, e.x, e.y, e.width, e.height)) {
+                        if (e.kind == EnemyKind.BOSS) hitBoss(e) else defeatEnemy(e, bonus = 200)
+                        hit = true
+                        break
+                    }
+                }
+                if (hit) it.remove()
+            } else {
+                // Boss ember travels straight horizontally
+                for (p in players) {
+                    if (!p.alive || p.bubbled) continue
+                    if (overlaps(fb.x, fb.y, 0.5f, 0.5f, p.x, p.y, p.width, p.height)) {
+                        if (p.starTimer <= 0f) damagePlayer(p)
+                        fb.alive = false
+                        break
+                    }
+                }
+                if (!fb.alive || fb.x < 0f || fb.x > level.width) it.remove()
+            }
+        }
+    }
+
+    private fun updateParticlesAndPopups(dt: Float) {
+        val pit = particles.iterator()
+        while (pit.hasNext()) {
+            val pt = pit.next()
+            pt.life -= dt
+            pt.vy += GRAVITY * 0.5f * dt
+            pt.x += pt.vx * dt
+            pt.y += pt.vy * dt
+            if (pt.life <= 0f) pit.remove()
+        }
+        val popIt = popups.iterator()
+        while (popIt.hasNext()) {
+            val pop = popIt.next()
+            pop.life -= dt
+            pop.y -= dt * 1.4f
+            if (pop.life <= 0f) popIt.remove()
+        }
+    }
+
+    private fun damagePlayer(p: PlayerEntity) {
+        if (p.hurtTimer > 0f || p.starTimer > 0f || p.bubbled || !p.alive) return
+        if (p.form != PowerForm.SMALL) {
+            val bottom = p.y + p.height
+            p.form = PowerForm.SMALL
+            p.y = bottom - p.height
+            p.hurtTimer = 2.0f
+            emitSound(SoundEvent.HURT)
+            spawnParticles(p.centerX, p.centerY, 0xFFEF4444, 8)
+        } else {
+            losePlayerLife(p, fallOut = false)
+        }
+    }
+
+    private fun losePlayerLife(p: PlayerEntity, fallOut: Boolean) {
+        if (!p.alive || p.bubbled) return
+        p.form = PowerForm.SMALL
+        emitSound(SoundEvent.HURT)
+
+        val hasAlivePartner = mode == GameMode.COOP_ONLINE &&
+            players.any { it.id != p.id && it.alive && !it.bubbled }
+
+        if (lives > 1 && hasAlivePartner) {
+            lives -= 1
+            p.bubbled = true
+            p.bubbleTimer = 0f
+            p.vx = 0f
+            p.vy = 0f
+            p.hurtTimer = 1.0f
+            if (fallOut) {
+                val partner = players.first { it.id != p.id && it.alive && !it.bubbled }
+                p.x = partner.x - 1.5f
+                p.y = (partner.y - 2f).coerceAtLeast(1.5f)
+            }
+            spawnPopup(p.centerX, p.y, "BUBBLE!", 0xFF67E8F9)
+        } else if (lives > 1 && mode == GameMode.SOLO) {
+            lives -= 1
+            loadLevel(level.index, keepPowerForms = false)
+        } else {
+            lives = (lives - 1).coerceAtLeast(0)
+            p.alive = false
+        }
+    }
+
+    private fun checkBubbleRescue(bubbled: PlayerEntity, rescuer: PlayerEntity) {
+        if (!bubbled.alive || !bubbled.bubbled || !rescuer.alive || rescuer.bubbled) return
+        if (bubbled.bubbleTimer < 0.7f) return
+        if (overlaps(bubbled.x, bubbled.y, bubbled.width, bubbled.height, rescuer.x, rescuer.y, rescuer.width, rescuer.height)) {
+            popBubble(bubbled)
+        }
+    }
+
+    private fun popBubble(p: PlayerEntity) {
+        p.bubbled = false
+        p.bubbleTimer = 0f
+        p.vy = -6f
+        p.hurtTimer = 1.8f
+        emitSound(SoundEvent.RESCUE)
+        spawnParticles(p.centerX, p.centerY, 0xFF67E8F9, 10)
+    }
+
+    private fun checkVictoryAndGameOver() {
+        val alivePlayers = players.filter { it.alive }
+        val activePlayers = alivePlayers.filter { !it.bubbled }
+        if (activePlayers.isEmpty()) {
+            // Avoid soft-lock when the last surviving co-op partner is trapped in a rescue bubble
+            alivePlayers.forEach { it.alive = false; it.bubbled = false }
+            status = GameStatus.GAME_OVER
+            emitSound(SoundEvent.GAME_OVER)
+            return
+        }
+        val anyReached = alivePlayers.any { it.reachedGoal }
+        if (anyReached) {
+            status = if (level.index >= Levels.ALL.size) GameStatus.VICTORY else GameStatus.LEVEL_CLEAR
+        }
+    }
+
+    private fun overlaps(
+        ax: Float, ay: Float, aw: Float, ah: Float,
+        bx: Float, by: Float, bw: Float, bh: Float
+    ): Boolean = ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+
+    private fun emitSound(event: SoundEvent) {
+        pendingSounds += event
+    }
+
+    private fun spawnParticles(x: Float, y: Float, colorArgb: Long, count: Int) {
+        for (i in 0 until count) {
+            val angle = (i.toFloat() / count) * 6.283f
+            val speed = 2.0f + (i % 3) * 1.4f
+            particles += Particle(
+                x = x,
+                y = y,
+                vx = kotlin.math.cos(angle) * speed,
+                vy = kotlin.math.sin(angle) * speed - 3.0f,
+                life = 0.45f,
+                maxLife = 0.45f,
+                colorArgb = colorArgb
+            )
+        }
+    }
+
+    private fun spawnPopup(x: Float, y: Float, text: String, colorArgb: Long) {
+        popups += FloatingPopup(x = x, y = y, text = text, life = 0.8f, colorArgb = colorArgb)
+    }
+
+    /**
+     * Compact pipe-delimited snapshot for P2P host->guest sync (~15 Hz, zero org.json dependency).
+     */
+    fun encodeSnapshot(): String = buildString {
+        append(level.index).append('|')
+        append(status.name).append('|')
+        append(score).append('|')
+        append(coins).append('|')
+        append(lives).append('|')
+        append(f2(timeLeft)).append('|')
+        append(if (axeTriggered) 1 else 0).append('|')
+        append(if (bossDefeated) 1 else 0).append('~')
+
+        // Players
+        append(players.joinToString(";") { p ->
+            listOf(
+                p.id, p.character.name, f2(p.x), f2(p.y), f2(p.vx), f2(p.vy),
+                if (p.facingRight) 1 else 0, p.form.name,
+                if (p.bubbled) 1 else 0, if (p.alive) 1 else 0,
+                f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0
+            ).joinToString(",")
+        }).append('~')
+
+        // Changed non-static tiles (only bumped/broken blocks & axe/bridge diffs to keep payload tiny)
+        val diffs = mutableListOf<String>()
+        for (r in 0 until level.height) {
+            for (c in 0 until level.width) {
+                val orig = Levels.charToTile(level.rows[r][c])
+                val cur = tiles[r][c]
+                if (cur != orig) diffs += "$r,$c,${cur.ordinal}"
+            }
+        }
+        append(diffs.joinToString(";")).append('~')
+
+        // Enemies
+        append(enemies.joinToString(";") { e ->
+            listOf(
+                e.id, e.kind.ordinal, f2(e.x), f2(e.y), f2(e.vx),
+                e.hp, if (e.inShell) 1 else 0, if (e.squashTimer > 0f) 1 else 0,
+                if (e.facingRight) 1 else 0
+            ).joinToString(",")
+        }).append('~')
+
+        // Items
+        append(items.joinToString(";") { it ->
+            "${it.id},${it.kind.ordinal},${f2(it.x)},${f2(it.y)}"
+        }).append('~')
+
+        // Fireballs
+        append(fireballs.joinToString(";") { fb ->
+            "${fb.id},${if (fb.fromBoss) 1 else 0},${f2(fb.x)},${f2(fb.y)}"
+        }).append('~')
+
+        // Platforms
+        append(platforms.joinToString(";") { pl ->
+            "${pl.id},${f2(pl.x)},${f2(pl.y)}"
+        })
+    }
+
+    fun applySnapshot(raw: String) {
+        val sections = raw.split('~')
+        if (sections.size < 7) return
+        val hdr = sections[0].split('|')
+        if (hdr.size < 8) return
+
+        val snapLevel = hdr[0].toIntOrNull() ?: return
+        if (snapLevel != level.index) {
+            loadLevel(snapLevel, keepPowerForms = true)
+        }
+        status = runCatching { GameStatus.valueOf(hdr[1]) }.getOrDefault(GameStatus.PLAYING)
+        score = hdr[2].toIntOrNull() ?: score
+        coins = hdr[3].toIntOrNull() ?: coins
+        lives = hdr[4].toIntOrNull() ?: lives
+        timeLeft = hdr[5].toFloatOrNull() ?: timeLeft
+        axeTriggered = hdr[6] == "1"
+        bossDefeated = hdr[7] == "1"
+
+        // Players
+        val pTokens = sections[1].split(';').filter { it.isNotBlank() }
+        if (pTokens.isNotEmpty()) {
+            val nextPlayers = mutableListOf<PlayerEntity>()
+            for (tok in pTokens) {
+                val f = tok.split(',')
+                if (f.size < 13) continue
+                val id = f[0].toIntOrNull() ?: continue
+                val ch = runCatching { HeroCharacter.valueOf(f[1]) }.getOrDefault(HeroCharacter.MILO)
+                nextPlayers += PlayerEntity(
+                    id = id,
+                    character = ch,
+                    x = f[2].toFloatOrNull() ?: 0f,
+                    y = f[3].toFloatOrNull() ?: 0f,
+                    vx = f[4].toFloatOrNull() ?: 0f,
+                    vy = f[5].toFloatOrNull() ?: 0f,
+                    facingRight = f[6] == "1",
+                    form = runCatching { PowerForm.valueOf(f[7]) }.getOrDefault(PowerForm.SMALL),
+                    bubbled = f[8] == "1",
+                    alive = f[9] == "1",
+                    hurtTimer = f[10].toFloatOrNull() ?: 0f,
+                    starTimer = f[11].toFloatOrNull() ?: 0f,
+                    reachedGoal = f[12] == "1"
+                )
+            }
+            if (nextPlayers.isNotEmpty()) players = nextPlayers
+        }
+
+        // Tile diffs
+        for (r in 0 until level.height) {
+            for (c in 0 until level.width) {
+                tiles[r][c] = Levels.charToTile(level.rows[r][c])
+            }
+        }
+        val tileTypes = TileType.entries
+        sections[2].split(';').filter { it.isNotBlank() }.forEach { tok ->
+            val f = tok.split(',')
+            if (f.size == 3) {
+                val r = f[0].toIntOrNull() ?: return@forEach
+                val c = f[1].toIntOrNull() ?: return@forEach
+                val ord = f[2].toIntOrNull() ?: return@forEach
+                if (r in 0 until level.height && c in 0 until level.width && ord in tileTypes.indices) {
+                    tiles[r][c] = tileTypes[ord]
+                }
+            }
+        }
+
+        // Enemies
+        val enemyKinds = EnemyKind.entries
+        enemies.clear()
+        sections[3].split(';').filter { it.isNotBlank() }.forEach { tok ->
+            val f = tok.split(',')
+            if (f.size >= 9) {
+                val kind = enemyKinds.getOrNull(f[1].toIntOrNull() ?: 0) ?: return@forEach
+                val inShell = f[6] == "1"
+                enemies += EnemyEntity(
+                    id = f[0].toIntOrNull() ?: 0,
+                    kind = kind,
+                    x = f[2].toFloatOrNull() ?: 0f,
+                    y = f[3].toFloatOrNull() ?: 0f,
+                    vx = f[4].toFloatOrNull() ?: 0f,
+                    hp = f[5].toIntOrNull() ?: 1,
+                    inShell = inShell,
+                    height = if (kind == EnemyKind.BOSS) 1.55f else if (inShell) 0.62f else 0.82f,
+                    squashTimer = if (f[7] == "1") 0.15f else 0f,
+                    facingRight = f[8] == "1"
+                )
+            }
+        }
+
+        // Items
+        val itemKinds = ItemKind.entries
+        items.clear()
+        sections[4].split(';').filter { it.isNotBlank() }.forEach { tok ->
+            val f = tok.split(',')
+            if (f.size >= 4) {
+                val kind = itemKinds.getOrNull(f[1].toIntOrNull() ?: 0) ?: return@forEach
+                items += ItemEntity(
+                    id = f[0].toIntOrNull() ?: 0,
+                    kind = kind,
+                    x = f[2].toFloatOrNull() ?: 0f,
+                    y = f[3].toFloatOrNull() ?: 0f
+                )
+            }
+        }
+
+        // Fireballs
+        fireballs.clear()
+        sections[5].split(';').filter { it.isNotBlank() }.forEach { tok ->
+            val f = tok.split(',')
+            if (f.size >= 4) {
+                fireballs += FireballEntity(
+                    id = f[0].toIntOrNull() ?: 0,
+                    fromBoss = f[1] == "1",
+                    x = f[2].toFloatOrNull() ?: 0f,
+                    y = f[3].toFloatOrNull() ?: 0f,
+                    vx = 0f
+                )
+            }
+        }
+
+        // Platforms
+        sections[6].split(';').filter { it.isNotBlank() }.forEachIndexed { idx, tok ->
+            val f = tok.split(',')
+            if (f.size >= 3 && idx < platforms.size) {
+                platforms[idx].x = f[1].toFloatOrNull() ?: platforms[idx].x
+                platforms[idx].y = f[2].toFloatOrNull() ?: platforms[idx].y
+            }
+        }
+    }
+
+    private fun f2(value: Float): String = ((value * 100f).toInt() / 100f).toString()
+
+    companion object {
+        const val FIXED_DT = 1f / 60f
+        const val WALK_SPEED = 6.2f
+        const val RUN_SPEED = 8.8f
+        const val GROUND_ACCEL = 36f
+        const val AIR_ACCEL = 22f
+        const val GROUND_FRICTION = 32f
+        const val AIR_FRICTION = 8f
+        const val GRAVITY = 38.0f
+        const val JUMP_VY = -16.8f
+        const val SPRING_VY = -22.5f
+        const val MAX_FALL_SPEED = 22f
+        const val COYOTE_TIME = 0.11f
+        const val JUMP_BUFFER_TIME = 0.12f
+        const val ENEMY_SPEED = 2.1f
+        const val SHELL_SPEED = 11.0f
+    }
+}

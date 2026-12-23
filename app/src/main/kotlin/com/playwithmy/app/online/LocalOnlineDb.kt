@@ -136,19 +136,23 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
             runCatching {
                 db.execSQL("ALTER TABLE chat_messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
             }
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_peer_order ON chat_messages(peer_id, seq, timestamp, id)")
-            db.execSQL(
-                """
-                CREATE TABLE IF NOT EXISTS chat_sync_state (
-                    peer_id TEXT PRIMARY KEY,
-                    last_out_seq INTEGER NOT NULL DEFAULT 0,
-                    last_in_seq INTEGER NOT NULL DEFAULT 0,
-                    last_notified_seq INTEGER NOT NULL DEFAULT 0,
-                    last_notified_count INTEGER NOT NULL DEFAULT 0,
-                    last_acked_seq INTEGER NOT NULL DEFAULT 0
+            runCatching {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_peer_order ON chat_messages(peer_id, seq, timestamp, id)")
+            }
+            runCatching {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS chat_sync_state (
+                        peer_id TEXT PRIMARY KEY,
+                        last_out_seq INTEGER NOT NULL DEFAULT 0,
+                        last_in_seq INTEGER NOT NULL DEFAULT 0,
+                        last_notified_seq INTEGER NOT NULL DEFAULT 0,
+                        last_notified_count INTEGER NOT NULL DEFAULT 0,
+                        last_acked_seq INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
                 )
-                """.trimIndent()
-            )
+            }
         }
     }
 
@@ -492,7 +496,7 @@ class LocalOnlineDb(private val context: Context) : SQLiteOpenHelper(
                 map[peerId] = ChatPeerSummary(
                     peerId = peerId,
                     lastText = c.getString(1),
-                    lastType = ChatMessageType.valueOf(c.getString(2)),
+                    lastType = runCatching { ChatMessageType.valueOf(c.getString(2)) }.getOrDefault(ChatMessageType.TEXT),
                     lastTimestamp = c.getLong(3),
                     unreadCount = c.getInt(4),
                     pendingOutgoingCount = c.getInt(5)

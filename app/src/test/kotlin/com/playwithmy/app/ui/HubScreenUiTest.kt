@@ -48,9 +48,10 @@ class HubScreenUiTest {
         composeRule.onNodeWithText("Kółko i Krzyżyk").performScrollTo().performClick()
         composeRule.onNodeWithText("Statki").performScrollTo().performClick()
         composeRule.onNodeWithText("Szachy").performScrollTo().performClick()
+        composeRule.onNodeWithText("Skoczki").performScrollTo().performClick()
         composeRule.onNodeWithText("Graj z rodziną (Online P2P)").performScrollTo().performClick()
 
-        assertEquals(listOf(PlayWithMyGame.TICTACTOE, PlayWithMyGame.BATTLESHIP, PlayWithMyGame.CHESS), selected)
+        assertEquals(listOf(PlayWithMyGame.TICTACTOE, PlayWithMyGame.BATTLESHIP, PlayWithMyGame.CHESS, PlayWithMyGame.JUMP), selected)
         assertTrue(lobbyOpened)
     }
 
@@ -70,6 +71,7 @@ class HubScreenUiTest {
         composeRule.onNodeWithText("Tic-Tac-Toe").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Battleship").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Chess").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Jump Bros").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Drawing").performScrollTo().assertIsDisplayed()
     }
 }

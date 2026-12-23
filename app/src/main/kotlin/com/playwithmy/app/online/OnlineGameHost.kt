@@ -84,6 +84,12 @@ fun OnlineGameHost(
             hubTheme = hubTheme,
             onlineViewModel = onlineViewModel
         )
+        PlayWithMyGame.JUMP -> OnlineJumpGame(
+            activeGame = activeGame,
+            hubLanguage = hubLanguage,
+            hubTheme = hubTheme,
+            onlineViewModel = onlineViewModel
+        )
         PlayWithMyGame.WORDS -> OnlineWordsCoopGame(
             activeGame = activeGame,
             hubLanguage = hubLanguage,
@@ -618,6 +624,135 @@ private fun OnlineChessGame(
                 state = controller.state
                 onlineViewModel.sendP2pMessage(JSONObject().put("type", "chess_reset"))
             }
+        )
+    }
+}
+
+@Composable
+private fun OnlineJumpGame(
+    activeGame: ActiveOnlineGame,
+    hubLanguage: HubLanguage,
+    hubTheme: HubTheme,
+    onlineViewModel: OnlineViewModel
+) {
+    val isHost = activeGame.isHost
+    val engine = remember(activeGame) {
+        com.jumponly.core.JumpEngine(
+            initialLevelIndex = 1,
+            mode = com.jumponly.core.GameMode.COOP_ONLINE,
+            p1Character = com.jumponly.core.HeroCharacter.MILO,
+            p2Character = com.jumponly.core.HeroCharacter.LUMI
+        )
+    }
+    var remoteGuestInput by remember(activeGame) { mutableStateOf(com.jumponly.core.PlayerInput.IDLE) }
+    var lastSnapSentMs by remember(activeGame) { mutableLongStateOf(0L) }
+    var soundEnabled by remember { mutableStateOf(true) }
+    var recordedVictory by remember(activeGame) { mutableStateOf(false) }
+    val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
+
+    LaunchedEffect(activeGame) {
+        onlineViewModel.p2pMessages.collect { msg ->
+            when (msg.optString("type")) {
+                "jump_in" -> {
+                    if (isHost) {
+                        remoteGuestInput = com.jumponly.core.PlayerInput.decode(msg.optString("d", "00000"))
+                    }
+                }
+                "jump_snap" -> {
+                    if (!isHost) {
+                        engine.applySnapshot(msg.optString("s", ""))
+                    }
+                }
+                "jump_tp" -> {
+                    if (isHost) {
+                        engine.teleportToPartner(msg.optInt("id", 2))
+                    }
+                }
+                "jump_next" -> {
+                    if (isHost) engine.nextLevel()
+                }
+                "jump_reset" -> {
+                    if (isHost) {
+                        recordedVictory = false
+                        engine.restartFromBeginning()
+                    }
+                }
+            }
+        }
+    }
+
+    val strings = com.jumponly.app.ui.stringsFor(
+        if (hubLanguage == HubLanguage.PL) com.jumponly.core.Language.PL else com.jumponly.core.Language.EN
+    )
+    val jumpTheme = com.jumponly.core.AppTheme.valueOf(hubTheme.name)
+
+    com.jumponly.app.ui.theme.JumpOnlyTheme(appTheme = jumpTheme) {
+        com.jumponly.app.ui.GameScreen(
+            engine = engine,
+            strings = strings,
+            localPlayerId = if (isHost) 1 else 2,
+            isGuestControlled = !isHost,
+            soundEnabled = soundEnabled,
+            onToggleSound = { soundEnabled = !soundEnabled },
+            onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+            onRestartLevel = {
+                if (isHost) {
+                    recordedVictory = false
+                    if (engine.status == com.jumponly.core.GameStatus.VICTORY) engine.restartFromBeginning()
+                    else engine.restartRun()
+                } else {
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_reset"))
+                }
+            },
+            onNextLevel = {
+                if (isHost) engine.nextLevel()
+                else onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_next"))
+            },
+            onTeleportToPartner = {
+                if (isHost) {
+                    engine.teleportToPartner(1)
+                } else {
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_tp").put("id", 2))
+                }
+            },
+            onLocalInputChanged = { input ->
+                if (!isHost) {
+                    onlineViewModel.sendP2pMessage(
+                        JSONObject()
+                            .put("type", "jump_in")
+                            .put("d", input.encode())
+                    )
+                }
+            },
+            remoteInputProvider = { remoteGuestInput },
+            onLevelCleared = { idx, _, _, _ ->
+                if (!recordedVictory && idx >= com.jumponly.core.Levels.ALL.size &&
+                    engine.status == com.jumponly.core.GameStatus.VICTORY
+                ) {
+                    recordedVictory = true
+                    val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+                    onlineViewModel.recordOnlineGameResult(
+                        game = PlayWithMyGame.JUMP,
+                        mode = OnlinePlayMode.COOP,
+                        outcome = OnlineGameOutcome.WIN,
+                        durationSeconds = elapsed,
+                        detailCount = engine.coins
+                    )
+                }
+            },
+            onHostStepFrame = if (isHost) {
+                {
+                    val now = System.currentTimeMillis()
+                    if (now - lastSnapSentMs >= 65L) {
+                        lastSnapSentMs = now
+                        onlineViewModel.sendP2pMessage(
+                            JSONObject()
+                                .put("type", "jump_snap")
+                                .put("s", engine.encodeSnapshot())
+                        )
+                    }
+                }
+            } else null
         )
     }
 }

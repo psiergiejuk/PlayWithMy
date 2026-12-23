@@ -79,6 +79,7 @@ dependencies {
     implementation(project(":core-four"))
     implementation(project(":core-checkers"))
     implementation(project(":core-chess"))
+    implementation(project(":core-jump"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
