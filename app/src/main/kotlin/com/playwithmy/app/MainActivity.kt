@@ -46,6 +46,7 @@ import com.playwithmy.app.online.OnlineViewModel
 import com.playwithmy.app.online.P2pConnectionState
 import com.playwithmy.app.ui.BattleshipGameHost
 import com.playwithmy.app.ui.CheckersGameHost
+import com.playwithmy.app.ui.ChessGameHost
 import com.playwithmy.app.ui.DrawingGameHost
 import com.playwithmy.app.ui.FourGameHost
 import com.playwithmy.app.ui.WowGameHost
@@ -67,6 +68,7 @@ private enum class HubDestination {
     WORDS,
     FOUR,
     CHECKERS,
+    CHESS,
     DRAW,
     WOW,
     TICTACTOE,
@@ -323,6 +325,7 @@ private fun PlayWithMyApp(
                                 PlayWithMyGame.WORDS -> HubDestination.WORDS
                                 PlayWithMyGame.FOUR -> HubDestination.FOUR
                                 PlayWithMyGame.CHECKERS -> HubDestination.CHECKERS
+                                PlayWithMyGame.CHESS -> HubDestination.CHESS
                                 PlayWithMyGame.DRAW -> HubDestination.DRAW
                                 PlayWithMyGame.WOW -> HubDestination.WOW
                                 PlayWithMyGame.TICTACTOE -> HubDestination.TICTACTOE
@@ -369,6 +372,11 @@ private fun PlayWithMyApp(
                 )
 
                 HubDestination.CHECKERS -> CheckersGameHost(
+                    backLabel = strings.backToHub,
+                    onExitToHub = { destination = HubDestination.HUB }
+                )
+
+                HubDestination.CHESS -> ChessGameHost(
                     backLabel = strings.backToHub,
                     onExitToHub = { destination = HubDestination.HUB }
                 )

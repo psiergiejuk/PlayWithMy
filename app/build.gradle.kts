@@ -78,6 +78,7 @@ dependencies {
     implementation(project(":core-words"))
     implementation(project(":core-four"))
     implementation(project(":core-checkers"))
+    implementation(project(":core-chess"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

@@ -78,6 +78,12 @@ fun OnlineGameHost(
             hubTheme = hubTheme,
             onlineViewModel = onlineViewModel
         )
+        PlayWithMyGame.CHESS -> OnlineChessGame(
+            activeGame = activeGame,
+            hubLanguage = hubLanguage,
+            hubTheme = hubTheme,
+            onlineViewModel = onlineViewModel
+        )
         PlayWithMyGame.WORDS -> OnlineWordsCoopGame(
             activeGame = activeGame,
             hubLanguage = hubLanguage,
@@ -424,6 +430,193 @@ private fun OnlineCheckersGame(
                 controller.reset()
                 state = controller.state
                 onlineViewModel.sendP2pMessage(JSONObject().put("type", "checkers_reset"))
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnlineChessGame(
+    activeGame: ActiveOnlineGame,
+    hubLanguage: HubLanguage,
+    hubTheme: HubTheme,
+    onlineViewModel: OnlineViewModel
+) {
+    val scope = rememberCoroutineScope()
+    val coreMode = if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU) {
+        com.chessonly.core.GameMode.VS_AI
+    } else {
+        com.chessonly.core.GameMode.TWO_PLAYERS
+    }
+    var controller by remember(activeGame) {
+        mutableStateOf(
+            com.chessonly.core.GameController(
+                mode = coreMode,
+                aiDifficulty = com.chessonly.core.AiDifficulty.valueOf(activeGame.difficulty.name),
+                humanColor = com.chessonly.core.PieceColor.WHITE
+            )
+        )
+    }
+    var state by remember(activeGame) { mutableStateOf(controller.state) }
+    var isAiThinking by remember { mutableStateOf(false) }
+    var isHintThinking by remember { mutableStateOf(false) }
+    var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
+    val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
+
+    LaunchedEffect(state.isGameOver) {
+        if (state.isGameOver && !recordedGameOver) {
+            recordedGameOver = true
+            val outcome = when (state.status) {
+                com.chessonly.core.GameStatus.WHITE_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU || activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                com.chessonly.core.GameStatus.BLACK_WON -> {
+                    if (activeGame.mode == OnlinePlayMode.VS_FRIEND && !activeGame.isHost) {
+                        OnlineGameOutcome.WIN
+                    } else {
+                        OnlineGameOutcome.LOSS
+                    }
+                }
+                else -> OnlineGameOutcome.DRAW
+            }
+            val elapsed = ((System.currentTimeMillis() - startedAtMs) / 1000L).coerceAtLeast(1L)
+            onlineViewModel.recordOnlineGameResult(
+                game = PlayWithMyGame.CHESS,
+                mode = activeGame.mode,
+                outcome = outcome,
+                durationSeconds = elapsed,
+                detailCount = state.history.size
+            )
+        } else if (!state.isGameOver) {
+            recordedGameOver = false
+        }
+    }
+
+    fun sendMove(move: com.chessonly.core.ChessMove) {
+        val msg = JSONObject()
+            .put("type", "chess_move")
+            .put("fr", move.from.row)
+            .put("fc", move.from.col)
+            .put("tr", move.to.row)
+            .put("tc", move.to.col)
+        move.promotion?.let { msg.put("promo", it.name) }
+        onlineViewModel.sendP2pMessage(msg)
+    }
+
+    fun triggerHostAiIfNeeded() {
+        if (activeGame.mode == OnlinePlayMode.USERS_VS_CPU &&
+            activeGame.isHost &&
+            controller.isAiTurn()
+        ) {
+            isAiThinking = true
+            scope.launch {
+                delay(280L)
+                val aiMove = withContext(Dispatchers.Default) { controller.playAiTurn() }
+                state = controller.state
+                isAiThinking = false
+                if (aiMove != null) {
+                    sendMove(aiMove)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeGame) {
+        onlineViewModel.p2pMessages.collect { msg ->
+            when (msg.optString("type")) {
+                "chess_move" -> {
+                    val from = com.chessonly.core.Square(msg.getInt("fr"), msg.getInt("fc"))
+                    val to = com.chessonly.core.Square(msg.getInt("tr"), msg.getInt("tc"))
+                    val promo = msg.optString("promo", "")
+                        .takeIf { it.isNotBlank() }
+                        ?.let { runCatching { com.chessonly.core.PieceType.valueOf(it) }.getOrNull() }
+                    controller.applyRemoteMove(from, to, promo)
+                    state = controller.state
+                    triggerHostAiIfNeeded()
+                }
+                "chess_reset" -> {
+                    controller.reset()
+                    state = controller.state
+                }
+            }
+        }
+    }
+
+    val isMyTurn: Boolean = when (activeGame.mode) {
+        OnlinePlayMode.VS_FRIEND -> {
+            val myColor = if (activeGame.isHost) com.chessonly.core.PieceColor.WHITE else com.chessonly.core.PieceColor.BLACK
+            state.currentPlayer == myColor
+        }
+        else -> state.currentPlayer == com.chessonly.core.PieceColor.WHITE
+    }
+
+    val strings = com.chessonly.app.ui.stringsFor(
+        if (hubLanguage == HubLanguage.PL) com.chessonly.core.Language.PL else com.chessonly.core.Language.EN
+    )
+    val chessTheme = com.chessonly.core.AppTheme.valueOf(hubTheme.name)
+
+    com.chessonly.app.ui.theme.ChessOnlyTheme(appTheme = chessTheme) {
+        com.chessonly.app.ui.GameScreen(
+            state = state,
+            settings = com.chessonly.core.GameSettings(theme = chessTheme),
+            strings = strings,
+            isAiThinking = isAiThinking,
+            isHintThinking = isHintThinking,
+            forceFlipBoard = activeGame.mode == OnlinePlayMode.VS_FRIEND && !activeGame.isHost,
+            onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },
+            onOpenSettings = {},
+            onTogglePause = {
+                controller.togglePause()
+                state = controller.state
+            },
+            onSquareTapped = { sq ->
+                if (!isMyTurn || isAiThinking || isHintThinking) return@GameScreen false
+                val prevCount = controller.state.history.size
+                val handled = controller.onSquareTapped(sq)
+                state = controller.state
+                if (state.history.size > prevCount) {
+                    state.lastMove?.let { sendMove(it) }
+                    triggerHostAiIfNeeded()
+                }
+                handled
+            },
+            onSelectPromotion = { pt ->
+                if (!isMyTurn || isAiThinking) return@GameScreen
+                val prevCount = controller.state.history.size
+                if (controller.selectPromotion(pt)) {
+                    state = controller.state
+                    if (state.history.size > prevCount) {
+                        state.lastMove?.let { sendMove(it) }
+                        triggerHostAiIfNeeded()
+                    }
+                }
+            },
+            onCancelPromotion = {
+                controller.cancelPromotion()
+                state = controller.state
+            },
+            onUndo = {},
+            onRequestHint = {
+                if (!isMyTurn || isAiThinking || isHintThinking || state.isPaused || state.isGameOver) return@GameScreen
+                isHintThinking = true
+                scope.launch {
+                    withContext(Dispatchers.Default) { controller.requestHint() }
+                    state = controller.state
+                    isHintThinking = false
+                }
+            },
+            onDismissHint = {
+                controller.dismissHint()
+                state = controller.state
+            },
+            onRestart = {
+                controller.reset()
+                state = controller.state
+                onlineViewModel.sendP2pMessage(JSONObject().put("type", "chess_reset"))
             }
         )
     }

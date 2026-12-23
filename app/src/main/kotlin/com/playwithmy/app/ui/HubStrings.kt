@@ -17,6 +17,8 @@ data class HubStrings(
     val fourDesc: String,
     val checkersTitle: String,
     val checkersDesc: String,
+    val chessTitle: String,
+    val chessDesc: String,
     val drawTitle: String,
     val drawDesc: String,
     val wowTitle: String,
@@ -49,7 +51,7 @@ data class HubStrings(
 fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
     HubLanguage.PL -> HubStrings(
         appTitle = "PlayWithMy",
-        appSubtitle = "8 rodzinnych gier i tablica w jednej aplikacji — zero reklam, 100% offline",
+        appSubtitle = "9 rodzinnych gier i tablica w jednej aplikacji — zero reklam, 100% offline",
         badgeText = "Zero reklam • Telefony, foldy i tablety",
         chooseGameTitle = "Wybierz grę",
         backToHub = "Wszystkie gry",
@@ -61,6 +63,8 @@ fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
         fourDesc = "7×6 • 4 poziomy AI • tryb 2 graczy",
         checkersTitle = "Warcaby",
         checkersDesc = "8×8 • wielokrotne bicia • latające damki • AI i 2 graczy",
+        chessTitle = "Szachy",
+        chessDesc = "8×8 • 4 poziomy CPU • taktyczne podpowiedzi • 2 graczy i Online P2P",
         drawTitle = "Rysowanie",
         drawDesc = "Wspólna tablica • kolory, gumka, siatka • tłumacz na żywo",
         wowTitle = "Słowa ze Słów",
@@ -84,7 +88,7 @@ fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
         themeLabel = "Motyw kolorystyczny",
         aboutTitle = "O aplikacji",
         aboutVersionLabel = "Wersja",
-        aboutDesc = "PlayWithMy łączy Sudoku, Wykreślanki, Czwórki i Warcaby w jednej darmowej aplikacji bez reklam i bez śledzenia. Dostosowana do telefonów, składanych ekranów (fold) i tabletów.",
+        aboutDesc = "PlayWithMy łączy Sudoku, Wykreślanki, Czwórki, Warcaby, Szachy, Kółko i Krzyżyk, Statki, Słowa ze Słów i tablicę do rysowania w jednej darmowej aplikacji bez reklam i bez śledzenia. Dostosowana do telefonów, składanych ekranów (fold) i tabletów.",
         aboutFooter = "Licencja: MIT  •  Autor: Paweł Siergiejuk",
         themeName = {
             when (it) {
@@ -105,7 +109,7 @@ fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
 
     HubLanguage.EN -> HubStrings(
         appTitle = "PlayWithMy",
-        appSubtitle = "8 family games & whiteboard in one app — zero ads, 100% offline",
+        appSubtitle = "9 family games & whiteboard in one app — zero ads, 100% offline",
         badgeText = "Zero ads • Phones, foldables & tablets",
         chooseGameTitle = "Choose a game",
         backToHub = "All games",
@@ -117,6 +121,8 @@ fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
         fourDesc = "7×6 • 4 AI levels • local 2-player mode",
         checkersTitle = "Checkers",
         checkersDesc = "8×8 • multi-jumps • flying kings • AI & 2 players",
+        chessTitle = "Chess",
+        chessDesc = "8×8 • 4 CPU levels • tactical hints • 2 players & Online P2P",
         drawTitle = "Drawing",
         drawDesc = "Shared whiteboard • colors, eraser, grid • draw & explain live",
         wowTitle = "Words of Wonders",
@@ -140,7 +146,7 @@ fun hubStringsFor(language: HubLanguage): HubStrings = when (language) {
         themeLabel = "Color theme",
         aboutTitle = "About",
         aboutVersionLabel = "Version",
-        aboutDesc = "PlayWithMy brings Sudoku, Word Search, Connect Four, and Checkers into one free, ad-free, zero-tracking app. Adaptive layout for phones, foldables, and tablets.",
+        aboutDesc = "PlayWithMy brings Sudoku, Word Search, Connect Four, Checkers, Chess, Tic-Tac-Toe, Battleship, Words of Wonders, and a shared whiteboard into one free, ad-free, zero-tracking app. Adaptive layout for phones, foldables, and tablets.",
         aboutFooter = "License: MIT  •  Author: Paweł Siergiejuk",
         themeName = {
             when (it) {

@@ -463,6 +463,107 @@ fun CheckersGameHost(
 }
 
 @Composable
+fun ChessGameHost(
+    backLabel: String,
+    onExitToHub: () -> Unit,
+    viewModel: com.chessonly.app.ui.ChessViewModel = viewModel()
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val hasSavedGame by viewModel.hasSavedGame.collectAsStateWithLifecycle()
+    val screen by viewModel.screen.collectAsStateWithLifecycle()
+    val gameState by viewModel.gameState.collectAsStateWithLifecycle()
+    val isAiThinking by viewModel.isAiThinking.collectAsStateWithLifecycle()
+    val isHintThinking by viewModel.isHintThinking.collectAsStateWithLifecycle()
+
+    val strings = com.chessonly.app.ui.stringsFor(settings.language)
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                Lifecycle.Event.ON_START -> viewModel.onAppForeground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        if (screen == com.chessonly.app.ui.AppScreen.HOME) {
+            onExitToHub()
+        } else {
+            viewModel.navigateBack()
+        }
+    }
+
+    com.chessonly.app.ui.theme.ChessOnlyTheme(appTheme = settings.theme) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (screen) {
+                com.chessonly.app.ui.AppScreen.HOME -> {
+                    com.chessonly.app.ui.HomeScreen(
+                        strings = strings,
+                        hasSavedGame = hasSavedGame,
+                        onContinueGame = { viewModel.continueSavedGame() },
+                        onStartNewGame = { mode, diff, side -> viewModel.startNewGame(mode, diff, side) },
+                        onOpenStats = { viewModel.navigateTo(com.chessonly.app.ui.AppScreen.STATS) },
+                        onOpenSettings = { viewModel.navigateTo(com.chessonly.app.ui.AppScreen.SETTINGS) }
+                    )
+                    BackToHubChip(
+                        label = backLabel,
+                        onClick = onExitToHub,
+                        modifier = Modifier.align(Alignment.TopStart)
+                    )
+                }
+
+                com.chessonly.app.ui.AppScreen.GAME -> {
+                    val active = gameState
+                    if (active != null) {
+                        com.chessonly.app.ui.GameScreen(
+                            state = active,
+                            settings = settings,
+                            strings = strings,
+                            isAiThinking = isAiThinking,
+                            isHintThinking = isHintThinking,
+                            onBack = { viewModel.navigateBack() },
+                            onOpenSettings = { viewModel.navigateTo(com.chessonly.app.ui.AppScreen.SETTINGS) },
+                            onTogglePause = { viewModel.togglePause() },
+                            onSquareTapped = { sq -> viewModel.onSquareTapped(sq) },
+                            onSelectPromotion = { pt -> viewModel.selectPromotion(pt) },
+                            onCancelPromotion = { viewModel.cancelPromotion() },
+                            onUndo = { viewModel.undo() },
+                            onRequestHint = { viewModel.requestHint() },
+                            onDismissHint = { viewModel.dismissHint() },
+                            onRestart = { viewModel.restartCurrentGame() }
+                        )
+                    }
+                }
+
+                com.chessonly.app.ui.AppScreen.SETTINGS -> {
+                    com.chessonly.app.ui.SettingsScreen(
+                        settings = settings,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onUpdateSettings = { viewModel.updateSettings(it) }
+                    )
+                }
+
+                com.chessonly.app.ui.AppScreen.STATS -> {
+                    com.chessonly.app.ui.StatsScreen(
+                        stats = stats,
+                        strings = strings,
+                        onBack = { viewModel.navigateBack() },
+                        onResetStats = { viewModel.resetStats() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun DrawingGameHost(
     isPl: Boolean,
     hubTheme: com.playwithmy.app.data.HubTheme,

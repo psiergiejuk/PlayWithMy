@@ -12,6 +12,7 @@
 - **Wykreślanki słowne (Word Search)** — dynamiczny generator plansz 8×8–14×14, 7 kategorii tematycznych, słowniki **PL** (z polskimi znakami `ĄĆĘŁŃÓŚŹŻ`) i **EN**.
 - **Czwórki (Connect Four)** — animowana plansza 7×6, 4 poziomy AI (Minimax + Alfa-Beta) oraz tryb 2 graczy na jednym ekranie.
 - **Warcaby (Checkers)** — plansza 8×8, przymus bicia, wielokrotne skoki, latające damki, 4 poziomy AI, tryb 2 graczy i układ dwupanelowy na foldach/tabletach.
+- **Szachy (Chess)** — pełne zasady 8×8 (roszada, bicie w przelocie, promocja, mat/pat, zasada 50 ruchów, 3-krotne powtórzenie), 4 poziomy CPU (Negamax + Alpha-Beta + Quiescence), gra Białymi lub Czarnymi, taktyczne podpowiedzi ze strzałką i wyjaśnieniem, tryb 2 graczy oraz Online P2P.
 
 ---
 
@@ -23,7 +24,7 @@
 
 ### Uruchomienie wszystkich testów jednostkowych (wszystkie 4 silniki)
 ```bash
-./gradlew :core-sudoku:test :core-words:test :core-four:test :core-checkers:test
+./gradlew :core-sudoku:test :core-words:test :core-four:test :core-checkers:test :core-chess:test
 ```
 
 ### Budowanie APK

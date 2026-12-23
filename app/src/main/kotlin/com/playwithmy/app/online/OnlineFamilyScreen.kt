@@ -1023,6 +1023,21 @@ private fun SharedP2pLobbySection(
                 modifier = Modifier.weight(1f)
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OnlineGameTileCard(
+                title = if (isPl) "Szachy" else "Chess",
+                iconRes = R.drawable.ic_game_chess,
+                primaryLabel = "1 vs 1",
+                onPrimary = { requestLaunch(PlayWithMyGame.CHESS, OnlinePlayMode.VS_FRIEND) },
+                secondaryLabel = if (isPl) "Razem vs CPU" else "Team vs CPU",
+                onSecondary = { requestLaunch(PlayWithMyGame.CHESS, OnlinePlayMode.USERS_VS_CPU) },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        }
     }
 }
 
