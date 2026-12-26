@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Used ONLY when user explicitly opens Online Family P2P mode; offline games use zero network -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Requested at runtime ONLY when user taps camera or microphone during a P2P session -->
     <uses-permission android:name="android.permission.CAMERA" />

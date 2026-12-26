@@ -380,11 +380,20 @@ data class LevelDef(
     val width: Int get() = rows.firstOrNull()?.length ?: 0
 }
 
+/** Sposób sterowania w grze: analogowy drążek albo cztery stałe przyciski kierunkowe. */
+enum class ControlScheme {
+    /** Wirtualny drążek (jak w PUBG): analogowe wychylenie, martwa strefa, auto-bieg. */
+    STICK,
+    /** Cztery stałe przyciski: ◀ ▶ ▲ (skok) ▼ (zeskok z platformy / wejście w rurę). */
+    DPAD
+}
+
 data class GameSettings(
     val language: Language = Language.PL,
     val theme: AppTheme = AppTheme.SYSTEM,
     val soundEnabled: Boolean = true,
-    val preferredHero: HeroCharacter = HeroCharacter.MILO
+    val preferredHero: HeroCharacter = HeroCharacter.MILO,
+    val controls: ControlScheme = ControlScheme.STICK
 )
 
 data class JumpStats(

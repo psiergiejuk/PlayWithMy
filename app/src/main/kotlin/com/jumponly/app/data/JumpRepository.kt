@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.jumponly.core.AppTheme
+import com.jumponly.core.ControlScheme
 import com.jumponly.core.GameSettings
 import com.jumponly.core.HeroCharacter
 import com.jumponly.core.JumpStats
@@ -24,6 +25,7 @@ class JumpRepository(private val context: Context) {
         val THEME = stringPreferencesKey("theme")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val PREFERRED_HERO = stringPreferencesKey("preferred_hero")
+        val CONTROLS = stringPreferencesKey("controls_scheme")
         val LEVELS_CLEARED = intPreferencesKey("levels_cleared")
         val UNLOCKED_LEVEL = intPreferencesKey("unlocked_level")
         val HIGH_SCORE = intPreferencesKey("high_score")
@@ -39,7 +41,9 @@ class JumpRepository(private val context: Context) {
                 ?: AppTheme.SYSTEM,
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             preferredHero = prefs[Keys.PREFERRED_HERO]?.let { runCatching { HeroCharacter.valueOf(it) }.getOrNull() }
-                ?: HeroCharacter.MILO
+                ?: HeroCharacter.MILO,
+            controls = prefs[Keys.CONTROLS]?.let { runCatching { ControlScheme.valueOf(it) }.getOrNull() }
+                ?: ControlScheme.STICK
         )
     }
 
@@ -59,6 +63,7 @@ class JumpRepository(private val context: Context) {
             prefs[Keys.THEME] = settings.theme.name
             prefs[Keys.SOUND_ENABLED] = settings.soundEnabled
             prefs[Keys.PREFERRED_HERO] = settings.preferredHero.name
+            prefs[Keys.CONTROLS] = settings.controls.name
         }
     }
 

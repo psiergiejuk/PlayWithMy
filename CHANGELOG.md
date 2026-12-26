@@ -1,5 +1,12 @@
 # Changelog — PlayWithMy
 
+## v2.0.0 (2026-12-20)
+- **Aktualizacje prosto z GitHuba:** przy uruchomieniu aplikacja sprawdza najnowsze wydanie (`/releases/latest`), a jeśli jest nowsze — pokazuje okno z numerem wersji i opisem zmian. Przycisk **Pobierz i zainstaluj** ściąga APK i uruchamia systemowy instalator (ten sam klucz podpisu, więc aktualizacja wchodzi „na wierzch", bez utraty danych). Sprawdzanie nie częściej niż raz na 6 h; przy braku zgody na „instalowanie nieznanych aplikacji" aplikacja prowadzi użytkownika do właściwego ustawienia.
+- **Sterowanie do wyboru w Jump Bros:** w Ustawieniach można przełączyć **wirtualny drążek** (jak w PUBG) na **4 stałe przyciski ◀ ▶ ▲ ▼** (▲ = skok, ▼ = zeskok z platformy / wejście w rurę). Wybór obowiązuje też w co-opie online i jest zapamiętywany.
+- **Jump Bros — świat pod spodem:** rury prowadzą do osobnej planszy podziemi (skarbiec z ekstra monetami), z rurą powrotną na powierzchnię i „złą" rurą, która cofa do wejścia. Bez podpowiedzi — którą rurę wybrać, odkrywasz sam.
+- **Jump Bros — płynny co-op online:** gracz 2 dostawał stan 15 razy na sekundę i skakał między klatkami. Teraz snapshoty lecą ~40 Hz osobnym, niezawodnym kanałem (`maxRetransmits = 0`, bez blokowania kolejki przez czat), a gość **interpoluje** ruch do 60 fps. Drążek ma histerezę, wejście wysyłane jest tylko przy realnej zmianie, a cząstki i napisy animują się też u drugiego gracza.
+- **Poprawka kompilacji:** brakujący `import androidx.compose.runtime.mutableIntStateOf` w `OnlineGameHost.kt`.
+
 ## v1.7 (2026-12-16)
 - **Wbudowany panel kamery i mikrofonu P2P:** zastąpiono pływającą nakładkę PiP zadokowanym panelem (`DockedCallContainer` + `DockedCallPanel`) — w pionie jako kompaktowy górny pasek, a w poziomie jako panel boczny po prawej stronie. Panel nie zasłania już przycisków w aplikacji do rysowania ani w pozostałych grach.
 - **Rysowanie — wypełnienie przestrzeni (wiaderko / flood-fill):** dodano narzędzie `Wypełnienie` (scanline flood-fill z tolerancją antyaliasingu i rasteryzacją w tle), w pełni zintegrowane z Cofnij/Ponów, wieloma stronami, eksportem PNG/PDF oraz synchronizacją P2P.

@@ -9,12 +9,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jumponly.app.data.JumpRepository
+import com.jumponly.core.GameSettings
 import com.playwithmy.app.data.HubLanguage
 import com.playwithmy.app.data.HubTheme
 import com.playwithmy.app.ui.PlayWithMyGame
@@ -658,6 +663,11 @@ private fun OnlineJumpGame(
             p2Character = com.jumponly.core.HeroCharacter.LUMI
         )
     }
+    // Wybór sterowania (drążek / 4 przyciski) obowiązuje też w co-opie — bierzemy go z ustawień Jump Bros.
+    val jumpContext = LocalContext.current
+    val jumpRepo = remember(jumpContext) { JumpRepository(jumpContext.applicationContext) }
+    val jumpSettings by jumpRepo.settingsFlow.collectAsStateWithLifecycle(initialValue = GameSettings())
+
     var remoteGuestInput by remember(activeGame) { mutableStateOf(com.jumponly.core.PlayerInput.IDLE) }
     // Licznik czasu wysyłki trzymamy poza stanem Compose — inaczej co ~24 ms wymuszał rekombinację.
     val snapClock = remember(activeGame) { longArrayOf(0L) }
@@ -723,6 +733,7 @@ private fun OnlineJumpGame(
             strings = strings,
             localPlayerId = if (isHost) 1 else 2,
             isGuestControlled = !isHost,
+            controlScheme = jumpSettings.controls,
             soundEnabled = soundEnabled,
             onToggleSound = { soundEnabled = !soundEnabled },
             onBack = { onlineViewModel.returnToSharedLobby(notifyPeer = true) },

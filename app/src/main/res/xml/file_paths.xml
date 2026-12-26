@@ -3,4 +3,5 @@
     <files-path name="chat_media" path="chat_media/" />
     <files-path name="avatars" path="avatars/" />
     <files-path name="exports" path="exports/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

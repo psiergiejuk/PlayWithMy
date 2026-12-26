@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jumponly.app.ui.theme.LocalJumpPalette
@@ -108,6 +110,55 @@ fun SettingsScreen(
                         checked = settings.soundEnabled,
                         onCheckedChange = { onUpdateSettings(settings.copy(soundEnabled = it)) }
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Sposób sterowania: drążek albo 4 stałe przyciski
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.surface,
+                border = BorderStroke(1.dp, palette.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = strings.controlsTitle,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val stick = settings.controls == com.jumponly.core.ControlScheme.STICK
+                        listOf(
+                            true to strings.controlsStick,
+                            false to strings.controlsDpad
+                        ).forEach { (isStick, label) ->
+                            val selected = stick == isStick
+                            Button(
+                                onClick = {
+                                    onUpdateSettings(
+                                        settings.copy(
+                                            controls = if (isStick) com.jumponly.core.ControlScheme.STICK
+                                            else com.jumponly.core.ControlScheme.DPAD
+                                        )
+                                    )
+                                },
+                                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                    containerColor = if (selected) Color(0xFF2563EB) else palette.surface,
+                                    contentColor = if (selected) Color.White else palette.textPrimary
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) Color(0xFF2563EB) else palette.cardBorder
+                                )
+                            ) {
+                                Text(text = label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
 

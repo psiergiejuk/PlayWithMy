@@ -30,6 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import com.playwithmy.app.ui.UpdateDialog
+import com.playwithmy.app.ui.UpdateUiState
+import com.playwithmy.app.update.AppUpdater
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -163,6 +166,41 @@ private fun PlayWithMyApp(
     val cameraEnabled by onlineViewModel.p2pManager.cameraEnabled.collectAsStateWithLifecycle()
     val peerName by onlineViewModel.peerName.collectAsStateWithLifecycle()
     val activeOnlineGame by onlineViewModel.activeOnlineGame.collectAsStateWithLifecycle()
+
+    // --- Auto-update z GitHub Releases ---
+    val updater = remember(context) { AppUpdater(context.applicationContext) }
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    val pendingApk = remember { arrayOfNulls<java.io.File>(1) }
+
+    LaunchedEffect(Unit) {
+        if (!updater.shouldCheck()) return@LaunchedEffect
+        val currentVersion = runCatching { BuildConfig.VERSION_NAME }.getOrDefault("0.0.0")
+        val info = updater.checkForUpdate(currentVersion)
+        updater.markCheckedNow()
+        if (info != null) updateState = UpdateUiState.Available(info)
+    }
+
+    fun startUpdateDownload(info: com.playwithmy.app.update.UpdateInfo) {
+        updateState = UpdateUiState.Downloading(info, 0)
+        scope.launch {
+            val file = updater.download(info) { percent ->
+                mainHandler.post { updateState = UpdateUiState.Downloading(info, percent) }
+            }
+            if (file == null) {
+                updateState = UpdateUiState.Failed(info, "network")
+                return@launch
+            }
+            pendingApk[0] = file
+            if (!updater.canInstallPackages()) {
+                updateState = UpdateUiState.NeedsPermission(info)
+            } else if (!updater.install(file)) {
+                updateState = UpdateUiState.Failed(info, "install")
+            } else {
+                updateState = UpdateUiState.Idle
+            }
+        }
+    }
 
     var destination by rememberSaveable { mutableStateOf(HubDestination.HUB) }
     var showExitConfirm by remember { mutableStateOf(false) }
@@ -417,5 +455,28 @@ private fun PlayWithMyApp(
                 )
             }
         }
+
+        // Aktualizacja z GitHuba: okno z przyciskiem, pobranie APK i systemowy instalator.
+        UpdateDialog(
+            state = updateState,
+            isPolish = isPl,
+            onDownload = {
+                val current = updateState
+                val info = when (current) {
+                    is UpdateUiState.Available -> current.info
+                    is UpdateUiState.Failed -> current.info
+                    else -> null
+                }
+                if (info != null) startUpdateDownload(info)
+            },
+            onInstall = {
+                val apk = pendingApk[0]
+                if (apk != null && updater.canInstallPackages() && updater.install(apk)) {
+                    updateState = UpdateUiState.Idle
+                }
+            },
+            onOpenPermissionSettings = { updater.openInstallPermissionSettings() },
+            onDismiss = { updateState = UpdateUiState.Idle }
+        )
     }
 }

@@ -92,6 +92,7 @@ fun GameScreen(
     onTeleportToPartner: () -> Unit = { engine.teleportToPartner(localPlayerId) },
     onLocalInputChanged: (PlayerInput) -> Unit = {},
     remoteInputProvider: () -> PlayerInput = { PlayerInput.IDLE },
+    controlScheme: com.jumponly.core.ControlScheme = com.jumponly.core.ControlScheme.STICK,
     onLevelCleared: (levelIndex: Int, score: Int, coins: Int, timeSec: Int) -> Unit = { _, _, _, _ -> },
     onHostStepFrame: (() -> Unit)? = null
 ) {
@@ -128,6 +129,11 @@ fun GameScreen(
     // Wejście wysyłamy z pętli klatki tylko wtedy, gdy naprawdę się zmieniło — mniej pakietów i brak
     // gubionych zdarzeń (LaunchedEffect anulował się przy szybkich zmianach kierunku).
     val lastSentInputCode = remember { arrayOfNulls<String>(1) }
+
+    // Auto-bieg z drążka nie istnieje w trybie 4 przycisków — czyścimy go po przełączeniu sterowania.
+    LaunchedEffect(controlScheme) {
+        if (controlScheme == com.jumponly.core.ControlScheme.DPAD) stickRun = false
+    }
 
     LaunchedEffect(engine.status) {
         if (engine.status != GameStatus.PLAYING) {
@@ -401,19 +407,38 @@ fun GameScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                // Wirtualny drążek (jak w PUBG): analogowe wychylenie, martwa strefa, auto-bieg.
-                VirtualJoystick(
-                    sizeDp = 186.dp,
-                    knobDp = 76.dp,
-                    onVectorChange = { x, y ->
-                        // Histereza: wchodzimy w kierunek przy 0.18, wychodzimy przy 0.10 —
-                        // wcześniejsze 0.02 powodowało migotanie lewo/prawo i lawinę pakietów w co-opie.
-                        leftHeld = if (leftHeld) x < -0.10f else x < -0.18f
-                        rightHeld = if (rightHeld) x > 0.10f else x > 0.18f
-                        downHeld = y > 0.55f
-                        stickRun = kotlin.math.abs(x) > 0.82f
+                when (controlScheme) {
+                    com.jumponly.core.ControlScheme.STICK -> {
+                        // Wirtualny drążek (jak w PUBG): analogowe wychylenie, martwa strefa, auto-bieg.
+                        VirtualJoystick(
+                            sizeDp = 186.dp,
+                            knobDp = 76.dp,
+                            onVectorChange = { x, y ->
+                                // Histereza: wchodzimy w kierunek przy 0.18, wychodzimy przy 0.10 —
+                                // wcześniejsze 0.02 powodowało migotanie lewo/prawo i lawinę pakietów w co-opie.
+                                leftHeld = if (leftHeld) x < -0.10f else x < -0.18f
+                                rightHeld = if (rightHeld) x > 0.10f else x > 0.18f
+                                downHeld = y > 0.55f
+                                stickRun = kotlin.math.abs(x) > 0.82f
+                            }
+                        )
                     }
-                )
+
+                    com.jumponly.core.ControlScheme.DPAD -> {
+                        // Cztery stałe przyciski: ▲ = skok, ▼ = zeskok z platformy / wejście w rurę.
+                        DirectionPad(
+                            buttonSizeDp = 62,
+                            leftHeld = leftHeld,
+                            rightHeld = rightHeld,
+                            upHeld = jumpHeld,
+                            downHeld = downHeld,
+                            onLeftChange = { leftHeld = it },
+                            onRightChange = { rightHeld = it },
+                            onUpChange = { jumpHeld = it },
+                            onDownChange = { downHeld = it }
+                        )
+                    }
+                }
 
                 // Right action pads: FIRE/RUN + big JUMP
                 Row(

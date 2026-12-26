@@ -617,6 +617,7 @@ fun JumpGameHost(
                         engine = engine,
                         strings = strings,
                         localPlayerId = 1,
+                        controlScheme = settings.controls,
                         soundEnabled = settings.soundEnabled,
                         onToggleSound = {
                             viewModel.updateSettings(settings.copy(soundEnabled = !settings.soundEnabled))
