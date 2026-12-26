@@ -125,6 +125,9 @@ class JumpEngine(
                     'P' -> { p1x = c.toFloat(); p1y = (r + 1) - 0.90f }
                     'Q' -> { p2x = c.toFloat(); p2y = (r + 1) - 0.90f }
                     'o' -> items += ItemEntity(nextEntityId++, ItemKind.COIN, c + 0.15f, r + 0.15f)
+                    '1' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_SPREAD, c + 0.1f, r + 0.1f)
+                    '3' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_LASER, c + 0.1f, r + 0.1f)
+                    '4' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_RAPID, c + 0.1f, r + 0.1f)
                     'g' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.SHROOMLING,
                         x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED
@@ -369,10 +372,23 @@ class JumpEngine(
     private fun updatePlayer(p: PlayerEntity, input: PlayerInput, dt: Float, prevPlayerX: FloatArray) {
         if (!p.alive || p.reachedGoal) return
 
+        // Wciąganie do rury: sterowanie zablokowane, gracz opada w głąb, potem teleport na wyjście.
+        if (p.pipeTimer > 0f) {
+            p.pipeTimer = (p.pipeTimer - dt).coerceAtLeast(0f)
+            p.vx = 0f
+            p.vy = 0f
+            p.y += dt * 2.6f
+            p.prevJumpHeld = input.jumpHeld
+            p.prevFirePressed = input.firePressed
+            if (p.pipeTimer <= 0f) finishPipeTravel(p)
+            return
+        }
+
         p.animTime += dt
         if (p.hurtTimer > 0f) p.hurtTimer = (p.hurtTimer - dt).coerceAtLeast(0f)
         if (p.starTimer > 0f) p.starTimer = (p.starTimer - dt).coerceAtLeast(0f)
         if (p.fireCooldown > 0f) p.fireCooldown = (p.fireCooldown - dt).coerceAtLeast(0f)
+        if (p.dropThroughTimer > 0f) p.dropThroughTimer = (p.dropThroughTimer - dt).coerceAtLeast(0f)
 
         // Co-op rescue bubble floats gently toward partner
         if (p.bubbled) {
@@ -441,19 +457,13 @@ class JumpEngine(
             p.vy *= 0.86f
         }
 
-        // Fireball shooting when FIRE form
-        if (fireJustPressed && p.form == PowerForm.FIRE && p.fireCooldown <= 0f) {
+        // Strzelanie — broń zależy od aktywnej broni (ogień / trójstrzał / laser / karabin)
+        val weapon = p.activeWeapon
+        if (fireJustPressed && weapon != null && p.fireCooldown <= 0f) {
             val activePlayerFireballs = fireballs.count { !it.fromBoss }
-            if (activePlayerFireballs < 4) {
-                p.fireCooldown = 0.25f
-                fireballs += FireballEntity(
-                    id = nextEntityId++,
-                    fromBoss = false,
-                    x = if (p.facingRight) p.x + p.width else p.x - 0.35f,
-                    y = p.y + p.height * 0.4f,
-                    vx = if (p.facingRight) 12.5f else -12.5f,
-                    vy = 1.5f
-                )
+            if (activePlayerFireballs < maxProjectilesFor(weapon)) {
+                p.fireCooldown = cooldownFor(weapon)
+                spawnProjectiles(p, weapon)
                 emitSound(SoundEvent.FIREBALL)
             }
         }
@@ -481,10 +491,33 @@ class JumpEngine(
             }
         }
 
+        val wasOnGround = p.onGround
+        val fallSpeed = p.vy
+
         // Move X and resolve solid walls
         p.x += p.vx * dt
         p.x = p.x.coerceIn(0f, (level.width - p.width).coerceAtLeast(0f))
         resolveHorizontalTiles(p)
+
+        // Wejście do rury: stoisz nad gardzielą i naciskasz „w dół"
+        if (input.down && p.onGround && p.pipeTimer <= 0f) {
+            val pipeIdx = findPipeUnder(p)
+            if (pipeIdx >= 0) {
+                p.pipeIndex = pipeIdx
+                p.pipeTimer = PIPE_TRAVEL_TIME
+                p.vx = 0f
+                p.vy = 0f
+                p.standingOnPlayerId = 0
+                emitSound(SoundEvent.BUMP)
+                return
+            }
+        }
+
+        // Zeskok z platformy one-way (kierunek w dół)
+        if (input.down && p.onGround && standsOnOneWayTile(p)) {
+            p.dropThroughTimer = DROP_THROUGH_TIME
+            p.onGround = false
+        }
 
         // Move Y and resolve solid + one-way platforms + partner head-stand
         p.onGround = false
@@ -496,6 +529,12 @@ class JumpEngine(
             resolvePlayerStacking(p, prevBottom, wasStandingOnId)
         }
 
+        // Kurz przy lądowaniu — wizualny feedback (rysowany przez istniejące cząstki)
+        if (!wasOnGround && p.onGround && fallSpeed > LANDING_DUST_MIN_SPEED) {
+            val strength = ((fallSpeed - LANDING_DUST_MIN_SPEED) / 10f).coerceIn(0.2f, 1f)
+            spawnParticles(p.centerX, p.y + p.height, 0xFFE2E8F0, (3 + (strength * 5).toInt()))
+        }
+
         // Check tiles overlapped for coins/hazards/goal
         checkPlayerTileInteractions(p)
         if (!p.alive || pendingLevelReload) return
@@ -503,6 +542,49 @@ class JumpEngine(
         // Pit fall
         if (p.y > level.height + 1.5f) {
             losePlayerLife(p, fallOut = true)
+        }
+    }
+
+    private fun maxProjectilesFor(weapon: WeaponKind): Int = when (weapon) {
+        WeaponKind.FIRE -> 4
+        WeaponKind.SPREAD -> 8
+        WeaponKind.LASER -> 3
+        WeaponKind.RAPID -> 10
+    }
+
+    private fun cooldownFor(weapon: WeaponKind): Float = when (weapon) {
+        WeaponKind.FIRE -> 0.25f
+        WeaponKind.SPREAD -> 0.34f
+        WeaponKind.LASER -> 0.30f
+        WeaponKind.RAPID -> 0.09f
+    }
+
+    /** Tworzy pocisk(i) dla danej broni. Współrzędne liczone od gracza, kierunek z `facingRight`. */
+    private fun spawnProjectiles(p: PlayerEntity, weapon: WeaponKind) {
+        val dir = if (p.facingRight) 1f else -1f
+        val muzzleX = if (p.facingRight) p.x + p.width else p.x - 0.35f
+        val muzzleY = p.y + p.height * 0.4f
+        fun spawn(vx: Float, vy: Float, life: Float) {
+            fireballs += FireballEntity(
+                id = nextEntityId++,
+                fromBoss = false,
+                x = muzzleX,
+                y = muzzleY,
+                vx = vx * dir,
+                vy = vy,
+                life = life,
+                kind = weapon
+            )
+        }
+        when (weapon) {
+            WeaponKind.FIRE -> spawn(vx = 12.5f, vy = 1.5f, life = 3.0f)
+            WeaponKind.SPREAD -> {
+                spawn(vx = 11.0f, vy = -2.6f, life = 2.6f)
+                spawn(vx = 12.0f, vy = 0.4f, life = 2.6f)
+                spawn(vx = 11.0f, vy = 3.2f, life = 2.6f)
+            }
+            WeaponKind.LASER -> spawn(vx = 18.0f, vy = 0f, life = 1.6f)
+            WeaponKind.RAPID -> spawn(vx = 15.0f, vy = 0.8f, life = 1.8f)
         }
     }
 
@@ -562,6 +644,64 @@ class JumpEngine(
         }
     }
 
+    /** Szuka rury, nad której gardzielą stoi gracz. Zwraca indeks w `level.pipes` albo -1. */
+    private fun findPipeUnder(p: PlayerEntity): Int {
+        val centerCol = floor(p.centerX).toInt()
+        val belowRow = floor(p.y + p.height + 0.08f).toInt()
+        val below = tileAt(belowRow, centerCol)
+        if (below != TileType.PIPE_TL && below != TileType.PIPE_TR) return -1
+        return level.pipes.indexOfFirst { spec ->
+            centerCol == spec.entryCol || centerCol == spec.entryCol + 1
+        }
+    }
+
+    /** Kończy przejazd rurą: teleport na wyjście + ewentualna nagroda dla rury bonusowej. */
+    private fun finishPipeTravel(p: PlayerEntity) {
+        val idx = p.pipeIndex
+        p.pipeIndex = -1
+        p.pipeTimer = 0f
+        if (idx !in level.pipes.indices) return
+        val spec = level.pipes[idx]
+
+        val exitCol = spec.exitCol.coerceIn(0, level.width - 2)
+        val groundRow = (0 until level.height).firstOrNull { r -> tileAt(r, exitCol).solid }
+            ?: (level.height - 1)
+        p.x = exitCol.toFloat()
+        p.y = groundRow - p.height
+        p.vx = 0f
+        p.vy = 0f
+        p.onGround = true
+        p.dropThroughTimer = 0f
+        spawnParticles(p.centerX, p.centerY, 0xFF94A3B8, 10)
+
+        when (spec.kind) {
+            PipeKind.BONUS_FORWARD -> {
+                coins += 5
+                score += 500
+                if (p.form == PowerForm.SMALL) {
+                    val bottom = p.y + p.height
+                    p.form = PowerForm.BIG
+                    p.y = bottom - p.height
+                }
+                spawnPopup(p.centerX, p.y, "BONUS!", 0xFF34D399)
+                emitSound(SoundEvent.POWER_UP)
+            }
+            PipeKind.PENALTY_BACKWARD -> {
+                spawnPopup(p.centerX, p.y, "OOPS!", 0xFFF87171)
+                emitSound(SoundEvent.BUMP)
+            }
+        }
+    }
+
+    /** Czy gracz stoi na kaflu, który jest tylko „one-way" (chmura, platforma co-op)? */
+    private fun standsOnOneWayTile(p: PlayerEntity): Boolean {
+        val row = floor(p.y + p.height + 0.08f).toInt()
+        val leftCol = floor(p.x + 0.06f).toInt()
+        val rightCol = floor(p.x + p.width - 0.06f).toInt()
+        if (leftCol > rightCol) return false
+        return (leftCol..rightCol).any { tileAt(row, it).oneWay }
+    }
+
     private fun resolveVerticalTiles(p: PlayerEntity, prevBottom: Float) {
         val leftCol = floor(p.x + 0.06f).toInt()
         val rightCol = floor(p.x + p.width - 0.06f).toInt()
@@ -582,7 +722,7 @@ class JumpEngine(
                         p.onGround = true
                     }
                     break
-                } else if (t.oneWay && prevBottom <= botRow + 0.16f) {
+                } else if (t.oneWay && p.dropThroughTimer <= 0f && prevBottom <= botRow + 0.16f) {
                     p.y = botRow - p.height
                     p.vy = 0f
                     p.onGround = true
@@ -1084,6 +1224,19 @@ class JumpEngine(
         }
     }
 
+    private fun giveWeapon(p: PlayerEntity, kind: WeaponKind, label: String, color: Long) {
+        p.weapon = kind
+        if (p.form == PowerForm.SMALL) {
+            val bottom = p.y + p.height
+            p.form = PowerForm.BIG
+            p.y = bottom - p.height
+        }
+        p.fireCooldown = 0f
+        score += 500
+        emitSound(SoundEvent.POWER_UP)
+        spawnPopup(p.centerX, p.y, label, color)
+    }
+
     private fun collectItem(p: PlayerEntity, item: ItemEntity) {
         when (item.kind) {
             ItemKind.COIN -> addCoin(item.x + 0.35f, item.y)
@@ -1100,11 +1253,15 @@ class JumpEngine(
             ItemKind.FIRE_ORB -> {
                 val bottom = p.y + p.height
                 p.form = PowerForm.FIRE
+                p.weapon = null // formularz FIRE sam daje kulę ognia
                 p.y = bottom - p.height
                 score += 1000
                 emitSound(SoundEvent.POWER_UP)
                 spawnPopup(p.centerX, p.y, "FIRE!", 0xFFFDBA74)
             }
+            ItemKind.WEAPON_SPREAD -> giveWeapon(p, WeaponKind.SPREAD, "SPREAD!", 0xFFA3E635)
+            ItemKind.WEAPON_LASER -> giveWeapon(p, WeaponKind.LASER, "LASER!", 0xFF67E8F9)
+            ItemKind.WEAPON_RAPID -> giveWeapon(p, WeaponKind.RAPID, "RAPID!", 0xFFF472B6)
             ItemKind.STAR -> {
                 p.starTimer = 9.0f
                 score += 1000
@@ -1144,15 +1301,18 @@ class JumpEngine(
             }
             fb.x += fb.vx * dt
             if (!fb.fromBoss) {
-                fb.vy = (fb.vy + GRAVITY * 0.8f * dt).coerceAtMost(12f)
-                fb.y += fb.vy * dt
-                val bot = floor(fb.y + 0.35f).toInt()
-                val col = floor(fb.x + 0.18f).toInt()
-                if (tileAt(bot, col).solid && fb.vy > 0f) {
-                    fb.y = bot - 0.35f
-                    fb.vy = -8.5f
+                val noGravity = fb.kind == WeaponKind.LASER
+                if (!noGravity) {
+                    fb.vy = (fb.vy + GRAVITY * 0.8f * dt).coerceAtMost(12f)
+                    fb.y += fb.vy * dt
+                    val bot = floor(fb.y + 0.35f).toInt()
+                    val col = floor(fb.x + 0.18f).toInt()
+                    if (tileAt(bot, col).solid && fb.vy > 0f) {
+                        fb.y = bot - 0.35f
+                        fb.vy = -8.5f
+                    }
                 }
-                if (tileAt(floor(fb.y + 0.15f).toInt(), col).solid) {
+                if (tileAt(floor(fb.y + 0.15f).toInt(), floor(fb.x + 0.18f).toInt()).solid) {
                     spawnParticles(fb.x, fb.y, 0xFFF97316, 4)
                     it.remove()
                     continue
@@ -1208,9 +1368,10 @@ class JumpEngine(
 
     private fun damagePlayer(p: PlayerEntity) {
         if (p.hurtTimer > 0f || p.starTimer > 0f || p.bubbled || !p.alive) return
-        if (p.form != PowerForm.SMALL) {
+        if (p.form != PowerForm.SMALL || p.weapon != null) {
             val bottom = p.y + p.height
             p.form = PowerForm.SMALL
+            p.weapon = null
             p.y = bottom - p.height
             p.hurtTimer = 2.0f
             emitSound(SoundEvent.HURT)
@@ -1333,7 +1494,9 @@ class JumpEngine(
                 p.id, p.character.name, f2(p.x), f2(p.y), f2(p.vx), f2(p.vy),
                 if (p.facingRight) 1 else 0, p.form.name,
                 if (p.bubbled) 1 else 0, if (p.alive) 1 else 0,
-                f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0
+                f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0,
+                // dodatki po v1.9.2: broń i stan wciągania do rury
+                p.weapon?.name ?: "-", f2(p.pipeTimer)
             ).joinToString(",")
         }).append('~')
 
@@ -1364,7 +1527,7 @@ class JumpEngine(
 
         // Fireballs
         append(fireballs.joinToString(";") { fb ->
-            "${fb.id},${if (fb.fromBoss) 1 else 0},${f2(fb.x)},${f2(fb.y)}"
+            "${fb.id},${if (fb.fromBoss) 1 else 0},${f2(fb.x)},${f2(fb.y)},${fb.kind.name}"
         }).append('~')
 
         // Platforms
@@ -1413,7 +1576,10 @@ class JumpEngine(
                     alive = f[9] == "1",
                     hurtTimer = f[10].toFloatOrNull() ?: 0f,
                     starTimer = f[11].toFloatOrNull() ?: 0f,
-                    reachedGoal = f[12] == "1"
+                    reachedGoal = f[12] == "1",
+                    weapon = f.getOrNull(13)?.takeIf { it != "-" && it != "null" }
+                        ?.let { runCatching { WeaponKind.valueOf(it) }.getOrNull() },
+                    pipeTimer = f.getOrNull(14)?.toFloatOrNull() ?: 0f
                 )
             }
             if (nextPlayers.isNotEmpty()) players = nextPlayers
@@ -1488,7 +1654,9 @@ class JumpEngine(
                     fromBoss = f[1] == "1",
                     x = f[2].toFloatOrNull() ?: 0f,
                     y = f[3].toFloatOrNull() ?: 0f,
-                    vx = 0f
+                    vx = 0f,
+                    kind = f.getOrNull(4)?.let { runCatching { WeaponKind.valueOf(it) }.getOrNull() }
+                        ?: WeaponKind.FIRE
                 )
             }
         }
@@ -1522,6 +1690,15 @@ class JumpEngine(
         const val JUMP_BUFFER_TIME = 0.12f
         const val ENEMY_SPEED = 2.1f
         const val SHELL_SPEED = 11.0f
+
+        /** Jak długo po naciśnięciu „w dół" gracz ignoruje kolizję platformy one-way. */
+        const val DROP_THROUGH_TIME = 0.22f
+
+        /** Czas „wciągania" gracza do rury (opadanie + teleport na wyjściu). */
+        const val PIPE_TRAVEL_TIME = 0.45f
+
+        /** Minimalna prędkość opadania, przy której lądowanie podnosi kurz. */
+        const val LANDING_DUST_MIN_SPEED = 7f
 
         /** Okno nietykalności po odrodzeniu — gracz migocze i nie traci życia od wrogów/kolców. */
         const val SPAWN_INVULN_SEC = 2.0f

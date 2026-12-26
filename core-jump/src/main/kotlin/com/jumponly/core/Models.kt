@@ -36,6 +36,18 @@ enum class LevelTheme {
 
 enum class PowerForm { SMALL, BIG, FIRE }
 
+/** Bronie „jak w Contra". `FIRE` to klasyczny kwiat ognia; reszta to pickupy z planszy. */
+enum class WeaponKind {
+    /** Kula ognia: lekki łuk, odbija się od podłogi. */
+    FIRE,
+    /** Trójstrzał: trzy pociski w wachlarzu. */
+    SPREAD,
+    /** Laser: bardzo szybki, bez grawitacji. */
+    LASER,
+    /** Karabin: szybkie, tanie pociski, krótki cooldown. */
+    RAPID
+}
+
 enum class TileType(
     val solid: Boolean = false,
     val oneWay: Boolean = false,
@@ -109,7 +121,10 @@ enum class ItemKind {
     MUSHROOM,
     FIRE_ORB,
     STAR,
-    ONE_UP
+    ONE_UP,
+    WEAPON_SPREAD,
+    WEAPON_LASER,
+    WEAPON_RAPID
 }
 
 enum class SoundEvent {
@@ -135,7 +150,9 @@ data class PlayerInput(
     val right: Boolean = false,
     val jumpHeld: Boolean = false,
     val runHeld: Boolean = false,
-    val firePressed: Boolean = false
+    val firePressed: Boolean = false,
+    /** Kierunek w dół (wirtualny joystick / D-pad). Wejście do rury, zeskok z platformy „one-way". */
+    val down: Boolean = false
 ) {
     fun encode(): String = buildString {
         append(if (left) '1' else '0')
@@ -143,6 +160,7 @@ data class PlayerInput(
         append(if (jumpHeld) '1' else '0')
         append(if (runHeld) '1' else '0')
         append(if (firePressed) '1' else '0')
+        append(if (down) '1' else '0')
     }
 
     companion object {
@@ -155,7 +173,9 @@ data class PlayerInput(
                 right = raw[1] == '1',
                 jumpHeld = raw[2] == '1',
                 runHeld = raw[3] == '1',
-                firePressed = raw[4] == '1'
+                firePressed = raw[4] == '1',
+                // 6. znak dodano po v1.9.2 — starsi rozmówcy P2P wysyłają 5 znaków i po prostu nie mają osi Y.
+                down = raw.length > 5 && raw[5] == '1'
             )
         }
     }
@@ -174,6 +194,14 @@ data class PlayerEntity(
     var coyoteTimer: Float = 0f,
     var jumpBufferTimer: Float = 0f,
     var hurtTimer: Float = 0f,
+    /** > 0 = gracz właśnie zeskoczył z platformy one-way i ignoruje jej kolizję. */
+    var dropThroughTimer: Float = 0f,
+    /** Aktywna broń z pickupu; `null` = brak (formularz FIRE i tak daje broń, patrz [activeWeapon]). */
+    var weapon: WeaponKind? = null,
+    /** > 0 = trwa wciąganie do rury; sterowanie zablokowane, gracz opada „w głąb". */
+    var pipeTimer: Float = 0f,
+    /** Indeks użytej rury w `LevelDef.pipes` (-1 = brak). */
+    var pipeIndex: Int = -1,
     var starTimer: Float = 0f,
     var fireCooldown: Float = 0f,
     var bubbled: Boolean = false,
@@ -189,6 +217,10 @@ data class PlayerEntity(
     val height: Float get() = if (form == PowerForm.SMALL) 0.90f else 1.62f
     val centerX: Float get() = x + width * 0.5f
     val centerY: Float get() = y + height * 0.5f
+
+    /** Broń faktycznie używana: pickup albo kwiat ognia (formularz FIRE). */
+    val activeWeapon: WeaponKind?
+        get() = weapon ?: if (form == PowerForm.FIRE) WeaponKind.FIRE else null
 }
 
 data class EnemyEntity(
@@ -231,7 +263,9 @@ data class FireballEntity(
     var vx: Float,
     var vy: Float = 0f,
     var life: Float = 3.0f,
-    var alive: Boolean = true
+    var alive: Boolean = true,
+    /** Rodzaj pocisku gracza (dla pocisków wrogów bez znaczenia). */
+    val kind: WeaponKind = WeaponKind.FIRE
 )
 
 data class MovingPlatform(
@@ -291,6 +325,23 @@ data class EnemySpawn(
     val col: Int
 )
 
+enum class PipeKind {
+    /** Przenosi do przodu i nagradza (monety / power-up). */
+    BONUS_FORWARD,
+    /** Przenosi do tyłu i nic nie daje. */
+    PENALTY_BACKWARD
+}
+
+/**
+ * Wejście do rury. [entryCol] to kolumna gardzieli (gracz staje nad nią i naciska „w dół"),
+ * [exitCol] to kolumna wyjścia — gracz pojawia się nad gruntem w tej kolumnie.
+ */
+data class PipeSpec(
+    val entryCol: Int,
+    val exitCol: Int,
+    val kind: PipeKind
+)
+
 data class LevelDef(
     val index: Int,
     val code: String,
@@ -299,7 +350,9 @@ data class LevelDef(
     val theme: LevelTheme,
     val rows: List<String>,
     val timeLimitSec: Int = 180,
-    val platforms: List<PlatformSpec> = emptyList()
+    val platforms: List<PlatformSpec> = emptyList(),
+    /** Rury, do których można wejść (wejście = stanąć nad [PipeSpec.entryCol] i nacisnąć „w dół"). */
+    val pipes: List<PipeSpec> = emptyList()
 ) {
     val height: Int get() = rows.size
     val width: Int get() = rows.firstOrNull()?.length ?: 0

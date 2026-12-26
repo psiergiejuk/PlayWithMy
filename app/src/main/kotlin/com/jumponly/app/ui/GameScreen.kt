@@ -410,7 +410,7 @@ fun GameScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    val isFireForm = localPlayer?.form == PowerForm.FIRE
+                    val isFireForm = localPlayer?.activeWeapon != null
                     ActionTouchButton(
                         label = if (isFireForm) strings.fireBtn else strings.runBtn,
                         color = if (isFireForm) Color(0xFFF97316) else Color(0xFF475569),
@@ -590,6 +590,23 @@ private fun DrawScope.drawGameWorld(
         }
     }
 
+    // Podpowiedzi wejść do rur: zielona strzałka = skrót z bonusem, czerwona = cofnięcie
+    for (pipe in engine.level.pipes) {
+        val mouth = (0 until engine.level.height).firstOrNull { r ->
+            val t = engine.tiles[r][pipe.entryCol]
+            t == TileType.PIPE_TL || t == TileType.PIPE_TR
+        } ?: continue
+        if (mouth < 1) continue
+        val hx = (pipe.entryCol + 1f - camLeft) * tilePx
+        drawPipeEntryHint(
+            cx = hx,
+            mouthY = mouth * tilePx,
+            tile = tilePx,
+            time = worldTime,
+            bonus = pipe.kind == com.jumponly.core.PipeKind.BONUS_FORWARD
+        )
+    }
+
     // Moving platforms
     for (pl in engine.platforms) {
         val sx = (pl.x - camLeft) * tilePx
@@ -627,7 +644,22 @@ private fun DrawScope.drawGameWorld(
         val cx = (fb.x - camLeft) * tilePx + tilePx * 0.2f
         val cy = fb.y * tilePx + tilePx * 0.2f
         val r = (if (fb.fromBoss) 0.26f else 0.18f) * tilePx
-        drawCircle(color = if (fb.fromBoss) Color(0xFFDC2626) else Color(0xFFF97316), radius = r, center = Offset(cx, cy))
+        val shell = when {
+            fb.fromBoss -> Color(0xFFDC2626)
+            fb.kind == com.jumponly.core.WeaponKind.SPREAD -> Color(0xFFA3E635)
+            fb.kind == com.jumponly.core.WeaponKind.LASER -> Color(0xFF67E8F9)
+            fb.kind == com.jumponly.core.WeaponKind.RAPID -> Color(0xFFF472B6)
+            else -> Color(0xFFF97316)
+        }
+        if (fb.kind == com.jumponly.core.WeaponKind.LASER && !fb.fromBoss) {
+            drawLine(
+                color = shell,
+                start = Offset(cx - r * 2.4f, cy),
+                end = Offset(cx + r * 1.2f, cy),
+                strokeWidth = r * 0.9f
+            )
+        }
+        drawCircle(color = shell, radius = r, center = Offset(cx, cy))
         drawCircle(color = Color(0xFFFEF08A), radius = r * 0.55f, center = Offset(cx, cy))
     }
 
@@ -945,6 +977,21 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             drawCircle(color = Color(0xFFF97316), radius = s * 0.32f, center = Offset(x + s * 0.36f, y + s * 0.36f))
             drawCircle(color = Color(0xFFFEF08A), radius = s * 0.18f, center = Offset(x + s * 0.36f, y + s * 0.36f))
         }
+        ItemKind.WEAPON_SPREAD, ItemKind.WEAPON_LASER, ItemKind.WEAPON_RAPID -> {
+            val (body, glyph) = when (item.kind) {
+                ItemKind.WEAPON_SPREAD -> Color(0xFFA3E635) to "S"
+                ItemKind.WEAPON_LASER -> Color(0xFF67E8F9) to "L"
+                else -> Color(0xFFF472B6) to "R"
+            }
+            val pulse = 0.85f + abs(sin(time * 4f + item.id)) * 0.15f
+            val r = s * 0.34f * pulse
+            val cx = x + s * 0.36f
+            val cy = y + s * 0.36f
+            drawCircle(color = Color(0xFF0F172A).copy(alpha = 0.55f), radius = r, center = Offset(cx, cy))
+            drawCircle(color = body, radius = r, center = Offset(cx, cy), style = Stroke(width = 3f))
+            drawCircle(color = body.copy(alpha = 0.35f), radius = r * 0.6f, center = Offset(cx, cy))
+            drawLine(body, Offset(cx - r * 0.4f, cy + r * 0.55f), Offset(cx + r * 0.4f, cy + r * 0.55f), strokeWidth = 3f)
+        }
         ItemKind.STAR -> {
             val hueColor = if (((time * 10f).toInt() % 2) == 0) Color(0xFFFDE047) else Color(0xFFF97316)
             drawCircle(color = hueColor, radius = s * 0.34f, center = Offset(x + s * 0.36f, y + s * 0.36f))
@@ -1070,8 +1117,8 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
 private fun DrawScope.drawHero(p: PlayerEntity, x: Float, y: Float, s: Float, time: Float) {
     if (p.hurtTimer > 0f && ((time * 16f).toInt() % 2 == 0) && !p.bubbled) return
 
-    val w = p.width * s
-    val h = p.height * s
+    val w = stretchWidth(p, p.width * s)
+    val h = stretchHeight(p, p.height * s)
     val isMilo = p.character == HeroCharacter.MILO
     val capBase = when {
         p.form == PowerForm.FIRE -> Color(0xFFF8FAFC)
@@ -1113,6 +1160,9 @@ private fun DrawScope.drawHero(p: PlayerEntity, x: Float, y: Float, s: Float, ti
     drawRoundRect(color = capBase, topLeft = Offset(x + w * 0.06f, y), size = Size(w * 0.88f, h * 0.22f), cornerRadius = CornerRadius(8f, 8f))
     val visorX = if (p.facingRight) x + w * 0.45f else x - w * 0.08f
     drawRoundRect(color = capBase, topLeft = Offset(visorX, y + h * 0.13f), size = Size(w * 0.63f, h * 0.09f), cornerRadius = CornerRadius(4f, 4f))
+
+    // Znacznik aktywnej broni nad głową
+    p.activeWeapon?.let { weapon -> drawWeaponTag(weapon, x + w * 0.5f, y, s, time) }
 
     // Rescue bubble overlay in Co-op
     if (p.bubbled) {

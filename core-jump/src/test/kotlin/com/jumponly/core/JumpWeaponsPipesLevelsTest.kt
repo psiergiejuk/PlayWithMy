@@ -1,0 +1,307 @@
+package com.jumponly.core
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlin.math.abs
+import kotlin.math.floor
+
+/**
+ * Nowe mechaniki: dłuższe plansze, rury (bonus w przód / kara w tył) i cztery bronie.
+ */
+class JumpWeaponsPipesLevelsTest {
+
+    private val dt = JumpEngine.FIXED_DT
+
+    private fun stepFor(engine: JumpEngine, seconds: Float, input: PlayerInput = PlayerInput.IDLE) {
+        repeat((seconds / dt).toInt()) {
+            engine.step(dt, input)
+            engine.drainSoundEvents()
+        }
+    }
+
+    // ---------------- poziomy ----------------
+
+    @Test
+    fun everyLevelIsSubstantiallyWiderThanBefore() {
+        for (lvl in Levels.ALL) {
+            assertTrue(lvl.width >= 124, "Level ${lvl.code} should be widened, width=${lvl.width}")
+            assertTrue(lvl.rows.all { it.length == lvl.width }, "Level ${lvl.code} rows out of sync")
+        }
+        val total = Levels.ALL.sumOf { it.width }
+        assertTrue(total >= 16 * 124, "total width $total is smaller than expected after widening")
+    }
+
+    @Test
+    fun everyLevelHasUsablePipesAndWeaponPickups() {
+        for (lvl in Levels.ALL) {
+            val grid = Array(lvl.height) { r -> Array(lvl.width) { c -> Levels.charToTile(lvl.rows[r][c]) } }
+            assertTrue(lvl.pipes.isNotEmpty(), "Level ${lvl.code} should contain at least one pipe")
+
+            for (pipe in lvl.pipes) {
+                // wejście: nad kolumną gardzieli musi być kafel PIPE_TL/TR, a nad nim pusto
+                val mouthRow = (0 until lvl.height).firstOrNull { r ->
+                    grid[r][pipe.entryCol] == TileType.PIPE_TL || grid[r][pipe.entryCol + 1] == TileType.PIPE_TR
+                }
+                assertNotNull(mouthRow, "Level ${lvl.code}: pipe entry ${pipe.entryCol} has no pipe mouth")
+                val row = mouthRow!!
+                assertTrue(!grid[row - 1][pipe.entryCol].solid, "Level ${lvl.code}: pipe mouth is covered")
+
+                // wyjście: musi być grunt i dwie wolne komórki nad nim
+                val groundRow = (lvl.height - 1 downTo 1).firstOrNull { r ->
+                    grid[r][pipe.exitCol].solid && !grid[r - 1][pipe.exitCol].solid
+                }
+                assertNotNull(groundRow, "Level ${lvl.code}: pipe exit ${pipe.exitCol} has no ground")
+                val g = groundRow!!
+                assertTrue(!grid[g - 1][pipe.exitCol + 1].solid, "Level ${lvl.code}: pipe exit is walled off")
+                assertTrue(!grid[g - 2][pipe.exitCol].solid, "Level ${lvl.code}: pipe exit has no headroom")
+
+                if (pipe.kind == PipeKind.BONUS_FORWARD) {
+                    assertTrue(pipe.exitCol > pipe.entryCol, "Level ${lvl.code}: bonus pipe must lead forward")
+                } else {
+                    assertTrue(pipe.exitCol < pipe.entryCol, "Level ${lvl.code}: penalty pipe must lead backward")
+                }
+            }
+
+            val flat = lvl.rows.joinToString("")
+            assertTrue(
+                flat.any { it == '1' || it == '3' || it == '4' },
+                "Level ${lvl.code} should offer a weapon pickup"
+            )
+        }
+    }
+
+    @Test
+    fun enemiesAreNeverEmbeddedInSolidTiles() {
+        for (lvl in Levels.ALL) {
+            for (r in 0 until lvl.height) {
+                for (c in 0 until lvl.width) {
+                    val ch = lvl.rows[r][c]
+                    if (ch !in "gthrsfXYZ") continue
+                    val here = Levels.charToTile(lvl.rows[r][c])
+                    assertTrue(!here.solid, "Enemy '$ch' at ($r,$c) in ${lvl.code} sits inside a solid tile")
+                }
+            }
+        }
+    }
+
+    // ---------------- rury ----------------
+
+    @Test
+    fun bonusPipeTeleportsForwardAndRewards() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val pipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        putPlayerOnPipe(engine, pipe.entryCol)
+
+        val coinsBefore = engine.coins
+        val startX = engine.players.first().x
+
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+
+        val p = engine.players.first()
+        assertTrue(p.x > startX + 3f, "bonus pipe should move the player forward, x=${p.x}")
+        assertEquals(pipe.exitCol.toFloat(), p.x, 0.6f)
+        assertEquals(coinsBefore + 5, engine.coins, "bonus pipe should pay 5 coins")
+        assertEquals(0f, p.pipeTimer, "travel should be finished")
+    }
+
+    @Test
+    fun penaltyPipeSendsPlayerBackwardsWithoutReward() {
+        val engine = JumpEngine(initialLevelIndex = 2, mode = GameMode.SOLO)
+        val pipe = engine.level.pipes.first { it.kind == PipeKind.PENALTY_BACKWARD }
+        putPlayerOnPipe(engine, pipe.entryCol)
+
+        val coinsBefore = engine.coins
+        val scoreBefore = engine.score
+
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+
+        val p = engine.players.first()
+        assertTrue(p.x < pipe.entryCol - 2f, "penalty pipe should move the player backwards, x=${p.x}")
+        assertEquals(coinsBefore, engine.coins, "penalty pipe must not pay coins")
+        assertEquals(scoreBefore, engine.score, "penalty pipe must not pay score")
+    }
+
+    @Test
+    fun playerCannotWalkIntoTileUnderPipeWithoutPressingDown() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val pipe = engine.level.pipes.first()
+        putPlayerOnPipe(engine, pipe.entryCol)
+        val x = engine.players.first().x
+
+        stepFor(engine, 0.5f, PlayerInput.IDLE)
+
+        assertEquals(0f, engine.players.first().pipeTimer, "standing still must not enter a pipe")
+        assertTrue(abs(engine.players.first().x - x) < 0.5f, "player should stay put")
+    }
+
+    // ---------------- bronie ----------------
+
+    @Test
+    fun spreadWeaponFiresThreeProjectiles() {
+        val engine = JumpEngine(initialLevelIndex = 3, mode = GameMode.SOLO)
+        val p = engine.players.first()
+        p.weapon = WeaponKind.SPREAD
+        p.fireCooldown = 0f
+
+        engine.step(dt, PlayerInput(firePressed = true))
+
+        val shots = engine.fireballs.filter { !it.fromBoss && it.kind == WeaponKind.SPREAD }
+        assertEquals(3, shots.size, "spread should fire a fan of three")
+        assertTrue(shots.any { it.vy < 0f } && shots.any { it.vy > 0f }, "fan should be angled")
+    }
+
+    @Test
+    fun fireFormAloneStillShootsClassicFireball() {
+        val engine = JumpEngine(initialLevelIndex = 3, mode = GameMode.SOLO)
+        val p = engine.players.first()
+        p.form = PowerForm.FIRE
+        p.weapon = null
+        p.fireCooldown = 0f
+
+        engine.step(dt, PlayerInput(firePressed = true))
+
+        val shots = engine.fireballs.filter { !it.fromBoss }
+        assertEquals(1, shots.size, "fire flower fires a single fireball")
+        assertEquals(WeaponKind.FIRE, shots.first().kind)
+    }
+
+    @Test
+    fun laserFliesFlatAndRapidIsFast() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val p = engine.players.first()
+        p.weapon = WeaponKind.LASER
+        p.fireCooldown = 0f
+        engine.step(dt, PlayerInput(firePressed = true))
+        val laser = engine.fireballs.first { !it.fromBoss && it.kind == WeaponKind.LASER }
+        val y0 = laser.y
+        repeat(8) { engine.step(dt, PlayerInput.IDLE) }
+        assertEquals(y0, laser.y, 0.02f, "laser must not drop")
+        assertTrue(abs(laser.vx) > 15f, "laser should be fast, vx=${laser.vx}")
+
+        engine.fireballs.clear()
+        engine.step(dt, PlayerInput.IDLE) // zresetuj krawędź przycisku
+        p.weapon = WeaponKind.RAPID
+        p.fireCooldown = 0f
+        engine.step(dt, PlayerInput(firePressed = true))
+        val rapid = engine.fireballs.first { !it.fromBoss && it.kind == WeaponKind.RAPID }
+        assertTrue(abs(rapid.vx) > 12f, "rapid bullet should be fast")
+        assertTrue(p.fireCooldown < 0.15f, "rapid should rearm quickly, cooldown=${p.fireCooldown}")
+    }
+
+    @Test
+    fun takingAHitDropsTheWeapon() {
+        val engine = JumpEngine(initialLevelIndex = 9, mode = GameMode.SOLO)
+        repeat(10) { engine.step(dt, PlayerInput.IDLE) }
+        val p = engine.players.first()
+        p.weapon = WeaponKind.RAPID
+        p.form = PowerForm.BIG
+        p.hurtTimer = 0f
+
+        val spikes = findTile(engine, TileType.SPIKES)
+        assertNotNull(spikes, "stage 3-3 should contain spikes")
+        p.x = spikes!!.second.toFloat()
+        p.y = spikes.first.toFloat()
+        stepFor(engine, 0.1f)
+
+        assertEquals(null, p.weapon, "a hit must take the weapon away")
+        assertEquals(PowerForm.SMALL, p.form, "and shrink the hero, like the old BIG form")
+    }
+
+    @Test
+    fun snapshotCarriesWeaponAndProjectileKind() {
+        val host = JumpEngine(initialLevelIndex = 4, mode = GameMode.COOP_ONLINE)
+        repeat(5) { host.step(dt, PlayerInput.IDLE, PlayerInput.IDLE) }
+        val p = host.players.first()
+        p.weapon = WeaponKind.LASER
+        p.form = PowerForm.BIG
+        p.fireCooldown = 0f
+        host.step(dt, PlayerInput(firePressed = true), PlayerInput.IDLE)
+
+        val wire = host.encodeSnapshot()
+        assertTrue(wire.contains("LASER"), "snapshot should mention the weapon")
+
+        val guest = JumpEngine(initialLevelIndex = 4, mode = GameMode.COOP_ONLINE)
+        guest.applySnapshot(wire)
+        assertEquals(WeaponKind.LASER, guest.players.first().weapon, "guest must know the host's weapon")
+        assertTrue(
+            guest.fireballs.any { !it.fromBoss && it.kind == WeaponKind.LASER },
+            "projectile kind must survive the round trip"
+        )
+    }
+
+    @Test
+    fun legacySnapshotWithoutNewFieldsStillApplies() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+        // rekord gracza w starym formacie (13 pol) — bez broni i stanu rury
+        val legacy = "1|PLAYING|0|0|5|100.0|0|0~" +
+            "1,MILO,3.0,11.1,0.0,0.0,1,SMALL,0,1,0.0,0.0,0~" +
+            "~~0~0,1,5,8~"
+        engine.applySnapshot(legacy)
+        assertEquals(null, engine.players.first().weapon, "old snapshots simply carry no weapon")
+        assertEquals(0f, engine.players.first().pipeTimer)
+    }
+
+    @Test
+    fun widenedLevelsSurviveRandomPlayWithoutCrashing() {
+        val rnd = kotlin.random.Random(4242)
+        for (trial in 0 until 12) {
+            val index = 1 + rnd.nextInt(Levels.ALL.size)
+            val mode = if (trial % 3 == 0) GameMode.COOP_ONLINE else GameMode.SOLO
+            val engine = JumpEngine(initialLevelIndex = index, mode = mode)
+            val p = engine.players.first()
+            p.weapon = WeaponKind.entries[rnd.nextInt(WeaponKind.entries.size)]
+            for (f in 0 until 600) {
+                val input = PlayerInput(
+                    left = rnd.nextBoolean(),
+                    right = rnd.nextInt(3) == 0,
+                    jumpHeld = rnd.nextBoolean(),
+                    runHeld = rnd.nextBoolean(),
+                    firePressed = rnd.nextInt(4) == 0,
+                    down = rnd.nextInt(20) == 0
+                )
+                engine.step(dt, input, input)
+                engine.drainSoundEvents()
+                assertTrue(engine.players.isNotEmpty(), "player list must never be empty")
+                assertTrue(engine.fireballs.size < 200, "projectiles are leaking: ${engine.fireballs.size}")
+            }
+        }
+    }
+
+    // ---------------- pomocnicze ----------------
+
+    private fun putPlayerOnPipe(engine: JumpEngine, entryCol: Int) {
+        val p = engine.players.first()
+        var mouthRow = -1
+        for (r in 0 until engine.level.height) {
+            val t = engine.tiles[r][entryCol]
+            if (t == TileType.PIPE_TL || t == TileType.PIPE_TR) {
+                mouthRow = r
+                break
+            }
+        }
+        assertTrue(mouthRow > 0, "pipe mouth not found in column $entryCol")
+        p.x = entryCol.toFloat()
+        p.y = mouthRow - p.height
+        p.vx = 0f
+        p.vy = 0f
+        p.onGround = true
+        // upewnij się, że gracz stoi stabilnie na gardzieli
+        repeat(4) { engine.step(dt, PlayerInput.IDLE) }
+    }
+
+    private fun findTile(engine: JumpEngine, type: TileType): Pair<Int, Int>? {
+        for (r in 0 until engine.level.height) {
+            for (c in 0 until engine.level.width) {
+                if (engine.tiles[r][c] == type) return r to c
+            }
+        }
+        return null
+    }
+
+    @Suppress("unused")
+    private fun colOf(p: PlayerEntity) = floor(p.x + p.width / 2f).toInt()
+}
