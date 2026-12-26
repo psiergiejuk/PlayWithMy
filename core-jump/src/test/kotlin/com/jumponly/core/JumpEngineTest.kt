@@ -301,4 +301,82 @@ class JumpEngineTest {
             "Expected P1 feet on row 4 COOP_PLATFORM, got ${p1.y + p1.height}"
         )
     }
+
+    @Test
+    fun losingLifeToEnemyFireballOrSpikesInSoloReloadsWithoutCrash() {
+        // 1. Touching an enemy in a higher level with multiple enemies (previously threw ConcurrentModificationException)
+        val enemyEngine = JumpEngine(initialLevelIndex = 7, mode = GameMode.SOLO, initialLives = 3)
+        val pEnemy = enemyEngine.players.first()
+        val firstEnemy = enemyEngine.enemies.first()
+        pEnemy.form = PowerForm.SMALL
+        pEnemy.x = firstEnemy.x
+        pEnemy.y = firstEnemy.y
+        enemyEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+        assertEquals(2, enemyEngine.lives)
+        assertEquals(GameStatus.PLAYING, enemyEngine.status)
+        assertTrue(enemyEngine.players.first().alive)
+
+        // 2. Stomping a Spiky while SMALL in SOLO (previously threw ConcurrentModificationException)
+        val spikyEngine = JumpEngine(initialLevelIndex = 7, mode = GameMode.SOLO, initialLives = 3)
+        val pSpiky = spikyEngine.players.first()
+        val spiky = spikyEngine.enemies.first { it.kind == EnemyKind.SPIKY }
+        pSpiky.form = PowerForm.SMALL
+        pSpiky.x = spiky.x
+        pSpiky.y = spiky.y - pSpiky.height + 0.1f
+        pSpiky.vy = 5.0f
+        spikyEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+        assertEquals(2, spikyEngine.lives)
+        assertEquals(GameStatus.PLAYING, spikyEngine.status)
+        assertTrue(spikyEngine.players.first().alive)
+
+        // 3. Hit by a shooter/boss fireball while SMALL in SOLO (previously threw ConcurrentModificationException)
+        val fbEngine = JumpEngine(initialLevelIndex = 9, mode = GameMode.SOLO, initialLives = 3)
+        val shooter = fbEngine.enemies.first { it.kind == EnemyKind.SHOOTER }
+        val pFb = fbEngine.players.first()
+        pFb.form = PowerForm.SMALL
+        pFb.x = (shooter.x - 4f).coerceAtLeast(1f)
+        pFb.y = shooter.y
+        repeat(150) {
+            if (fbEngine.fireballs.any { it.fromBoss }) return@repeat
+            fbEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+        }
+        val fb = fbEngine.fireballs.first { it.fromBoss }
+        val curPlayer = fbEngine.players.first()
+        curPlayer.x = fb.x
+        curPlayer.y = fb.y
+        val livesBeforeFb = fbEngine.lives
+        fbEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+        assertEquals(livesBeforeFb - 1, fbEngine.lives)
+        assertEquals(GameStatus.PLAYING, fbEngine.status)
+        assertTrue(fbEngine.players.first().alive)
+
+        // 4. Touching overlapping SPIKES tiles only costs 1 life
+        var spikeLevelIdx = -1
+        var spikeRow = -1
+        var spikeCol = -1
+        for (lvl in Levels.ALL) {
+            for (r in 0 until lvl.height) {
+                for (c in 0 until lvl.width - 1) {
+                    if (Levels.charToTile(lvl.rows[r][c]) == TileType.SPIKES &&
+                        Levels.charToTile(lvl.rows[r][c + 1]) == TileType.SPIKES
+                    ) {
+                        spikeLevelIdx = lvl.index
+                        spikeRow = r
+                        spikeCol = c
+                        break
+                    }
+                }
+                if (spikeRow >= 0) break
+            }
+            if (spikeRow >= 0) break
+        }
+        assertTrue(spikeLevelIdx >= 1 && spikeRow >= 0, "Expected adjacent SPIKES tiles in at least one level")
+        val spikeEngine = JumpEngine(initialLevelIndex = spikeLevelIdx, mode = GameMode.SOLO, initialLives = 3)
+        val pTile = spikeEngine.players.first()
+        pTile.x = spikeCol + 0.6f // overlaps both (spikeRow, spikeCol) and (spikeRow, spikeCol + 1)
+        pTile.y = spikeRow.toFloat()
+        spikeEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+        assertEquals(2, spikeEngine.lives, "Touching adjacent spikes should only cost 1 life")
+        assertEquals(GameStatus.PLAYING, spikeEngine.status)
+    }
 }

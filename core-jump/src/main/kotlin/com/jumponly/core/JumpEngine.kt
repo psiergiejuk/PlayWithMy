@@ -78,6 +78,7 @@ class JumpEngine(
 
     private var bridgeCollapseTimer = 0f
     private var nextEntityId = 1
+    private var pendingLevelReload = false
     private val pendingSounds = mutableListOf<SoundEvent>()
 
     init {
@@ -204,6 +205,7 @@ class JumpEngine(
         bossDefeated = false
         axeTriggered = false
         bridgeCollapseTimer = 0f
+        pendingLevelReload = false
         status = GameStatus.PLAYING
     }
 
@@ -291,7 +293,9 @@ class JumpEngine(
             val player = players[i]
             val input = inputs.getOrElse(i) { PlayerInput.IDLE }
             updatePlayer(player, input, dt, prevPlayerX)
+            if (pendingLevelReload) break
         }
+        if (consumePendingLevelReload()) return
 
         // Check co-op rescue bubble popping when alive partner touches bubbled player
         if (mode == GameMode.COOP_ONLINE && players.size == 2) {
@@ -302,15 +306,27 @@ class JumpEngine(
         }
 
         updateEnemies(dt)
+        if (consumePendingLevelReload()) return
+
         updateItems(dt)
         updateFireballs(dt)
+        if (consumePendingLevelReload()) return
+
         updateParticlesAndPopups(dt)
 
         if (timeLeft <= 0f) {
             players.filter { it.alive && !it.bubbled }.forEach { losePlayerLife(it, fallOut = true) }
+            if (consumePendingLevelReload()) return
         }
 
         checkVictoryAndGameOver()
+    }
+
+    private fun consumePendingLevelReload(): Boolean {
+        if (!pendingLevelReload) return false
+        pendingLevelReload = false
+        loadLevel(level.index, keepPowerForms = false)
+        return true
     }
 
     private fun updatePlatforms(dt: Float) {
@@ -476,6 +492,7 @@ class JumpEngine(
 
         // Check tiles overlapped for coins/hazards/goal
         checkPlayerTileInteractions(p)
+        if (!p.alive || pendingLevelReload) return
 
         // Pit fall
         if (p.y > level.height + 1.5f) {
@@ -688,6 +705,7 @@ class JumpEngine(
                     }
                     TileType.SPIKES -> {
                         damagePlayer(p)
+                        if (!p.alive || pendingLevelReload) return
                     }
                     TileType.FLAGPOLE, TileType.FLAG_TOP -> {
                         if (!p.reachedGoal) {
@@ -810,6 +828,7 @@ class JumpEngine(
                 if (isStomp) {
                     if (e.kind == EnemyKind.SPIKY) {
                         damagePlayer(p)
+                        if (pendingLevelReload) return
                     } else {
                         p.vy = -11.8f
                         if (e.kind.isBoss) {
@@ -838,6 +857,7 @@ class JumpEngine(
                     emitSound(SoundEvent.BUMP)
                 } else {
                     damagePlayer(p)
+                    if (pendingLevelReload) return
                 }
             }
 
@@ -1152,6 +1172,7 @@ class JumpEngine(
                     if (overlaps(fb.x, fb.y, 0.5f, 0.5f, p.x, p.y, p.width, p.height)) {
                         if (p.starTimer <= 0f) damagePlayer(p)
                         fb.alive = false
+                        if (pendingLevelReload) return
                         break
                     }
                 }
@@ -1217,7 +1238,8 @@ class JumpEngine(
             spawnPopup(p.centerX, p.y, "BUBBLE!", 0xFF67E8F9)
         } else if (lives > 1 && mode == GameMode.SOLO) {
             lives -= 1
-            loadLevel(level.index, keepPowerForms = false)
+            p.alive = false
+            pendingLevelReload = true
         } else {
             lives = (lives - 1).coerceAtLeast(0)
             p.alive = false
