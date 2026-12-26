@@ -92,7 +92,11 @@ class JumpEngine(
         return copy
     }
 
-    fun loadLevel(index: Int, keepPowerForms: Boolean = true) {
+    fun loadLevel(
+        index: Int,
+        keepPowerForms: Boolean = true,
+        grantRespawnGrace: Boolean = false
+    ) {
         val oldP1Form = players.getOrNull(0)?.form ?: PowerForm.SMALL
         val oldP2Form = players.getOrNull(1)?.form ?: PowerForm.SMALL
 
@@ -185,6 +189,7 @@ class JumpEngine(
         )
         if (p1Form != PowerForm.SMALL) p1.y = (floor(p1y + 0.90f) - p1.height)
 
+        if (grantRespawnGrace) p1.hurtTimer = SPAWN_INVULN_SEC
         players = mutableListOf(p1)
         if (mode == GameMode.COOP_ONLINE) {
             val p2Form = if (keepPowerForms) oldP2Form else PowerForm.SMALL
@@ -196,6 +201,7 @@ class JumpEngine(
                 form = p2Form
             )
             if (p2Form != PowerForm.SMALL) p2.y = (floor(p2y + 0.90f) - p2.height)
+            if (grantRespawnGrace) p2.hurtTimer = SPAWN_INVULN_SEC
             players += p2
         }
 
@@ -213,14 +219,14 @@ class JumpEngine(
         score = 0
         coins = 0
         lives = if (mode == GameMode.COOP_ONLINE) 5 else 3
-        loadLevel(level.index, keepPowerForms = false)
+        loadLevel(level.index, keepPowerForms = false, grantRespawnGrace = true)
     }
 
     fun restartFromBeginning() {
         score = 0
         coins = 0
         lives = if (mode == GameMode.COOP_ONLINE) 5 else 3
-        loadLevel(1, keepPowerForms = false)
+        loadLevel(1, keepPowerForms = false, grantRespawnGrace = true)
     }
 
     fun nextLevel() {
@@ -325,7 +331,7 @@ class JumpEngine(
     private fun consumePendingLevelReload(): Boolean {
         if (!pendingLevelReload) return false
         pendingLevelReload = false
-        loadLevel(level.index, keepPowerForms = false)
+        loadLevel(level.index, keepPowerForms = false, grantRespawnGrace = true)
         return true
     }
 
@@ -1516,5 +1522,8 @@ class JumpEngine(
         const val JUMP_BUFFER_TIME = 0.12f
         const val ENEMY_SPEED = 2.1f
         const val SHELL_SPEED = 11.0f
+
+        /** Okno nietykalności po odrodzeniu — gracz migocze i nie traci życia od wrogów/kolców. */
+        const val SPAWN_INVULN_SEC = 2.0f
     }
 }
