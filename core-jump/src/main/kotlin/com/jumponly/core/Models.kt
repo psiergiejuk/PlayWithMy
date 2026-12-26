@@ -54,6 +54,7 @@ enum class TileType(
     PIPE_BL(solid = true),
     PIPE_BR(solid = true),
     CLOUD_PLATFORM(oneWay = true),
+    COOP_PLATFORM(oneWay = true),
     CASTLE_BLOCK(solid = true),
     BRIDGE(solid = true),
     SPRING(solid = true),
@@ -181,7 +182,8 @@ data class PlayerEntity(
     var animTime: Float = 0f,
     var reachedGoal: Boolean = false,
     var prevJumpHeld: Boolean = false,
-    var prevFirePressed: Boolean = false
+    var prevFirePressed: Boolean = false,
+    var standingOnPlayerId: Int = 0
 ) {
     val width: Float get() = if (form == PowerForm.SMALL) 0.72f else 0.76f
     val height: Float get() = if (form == PowerForm.SMALL) 0.90f else 1.62f

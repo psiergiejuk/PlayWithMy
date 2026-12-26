@@ -76,4 +76,23 @@ class LevelsTest {
             }
         }
     }
+
+    @Test
+    fun allLevelsIncludeCoopOnlyBonusPlatformWithHeadroom() {
+        for (lvl in Levels.ALL) {
+            val flat = lvl.rows.joinToString("")
+            assertTrue(flat.contains('2'), "Level ${lvl.code} must contain a 2P co-op platform '2'")
+            for (r in 0 until lvl.height) {
+                for (c in 0 until lvl.width) {
+                    if (lvl.rows[r][c] == '2') {
+                        assertTrue(r >= 2, "COOP_PLATFORM at ($r,$c) in ${lvl.code} needs headroom")
+                        val above1 = Levels.charToTile(lvl.rows[r - 1][c])
+                        val above2 = Levels.charToTile(lvl.rows[r - 2][c])
+                        assertTrue(!above1.solid, "COOP_PLATFORM at ($r,$c) in ${lvl.code} is blocked 1 tile above")
+                        assertTrue(!above2.solid, "COOP_PLATFORM at ($r,$c) in ${lvl.code} is blocked 2 tiles above")
+                    }
+                }
+            }
+        }
+    }
 }

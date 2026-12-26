@@ -868,6 +868,36 @@ private fun DrawScope.drawTile(
                 cornerRadius = CornerRadius(s * 0.15f, s * 0.15f)
             )
         }
+        TileType.COOP_PLATFORM -> {
+            val shimmer = (sin(time * 4.5f) * 0.12f + 0.88f).coerceIn(0.75f, 1f)
+            drawRoundRect(
+                color = Color(0xFF0EA5E9).copy(alpha = shimmer),
+                topLeft = Offset(x, y),
+                size = Size(s + 1f, s * 0.52f),
+                cornerRadius = CornerRadius(s * 0.22f, s * 0.22f)
+            )
+            drawRoundRect(
+                color = Color(0xFFFACC15),
+                topLeft = Offset(x + 2f, y + 2f),
+                size = Size((s - 3f).coerceAtLeast(0f), s * 0.15f),
+                cornerRadius = CornerRadius(s * 0.12f, s * 0.12f)
+            )
+            drawRoundRect(
+                color = Color(0xFF0369A1),
+                topLeft = Offset(x, y),
+                size = Size(s + 1f, s * 0.52f),
+                cornerRadius = CornerRadius(s * 0.22f, s * 0.22f),
+                style = Stroke(width = 1.8f)
+            )
+            val paint = android.graphics.Paint().apply {
+                isAntiAlias = true
+                color = android.graphics.Color.WHITE
+                textSize = s * 0.30f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            drawContext.canvas.nativeCanvas.drawText("2P", x + s * 0.5f, y + s * 0.43f, paint)
+        }
         TileType.CASTLE_BLOCK -> {
             val stone = when (theme) {
                 LevelTheme.CAVE -> Color(0xFF334155)

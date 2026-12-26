@@ -227,4 +227,78 @@ class JumpEngineTest {
         val input = PlayerInput(left = true, right = false, jumpHeld = true, runHeld = true, firePressed = false)
         assertEquals(input, PlayerInput.decode(input.encode()))
     }
+
+    @Test
+    fun coopPlayerCanStandOnPartnerRideAndBoostJumpHigher() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+        val p1 = engine.players[0]
+        val p2 = engine.players[1]
+
+        // Place P2 on ground (row 12) and P1 just above P2's head falling down
+        p2.x = 5.0f
+        p2.y = 12.0f - p2.height
+        p2.onGround = true
+        p1.x = 5.0f
+        p1.y = p2.y - p1.height - 0.1f
+        p1.vy = 2.0f
+        p1.onGround = false
+
+        repeat(5) { engine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE, PlayerInput.IDLE) }
+        assertTrue(p1.onGround, "P1 should stand on P2's head")
+        assertEquals(p2.id, p1.standingOnPlayerId)
+        assertTrue(kotlin.math.abs((p1.y + p1.height) - p2.y) < 0.05f)
+
+        // When P2 walks right, P1 rides along on top of P2
+        val p1StartX = p1.x
+        repeat(15) { engine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE, PlayerInput(right = true)) }
+        assertTrue(p1.x > p1StartX + 0.5f, "P1 should ride horizontally with P2")
+        assertEquals(p2.id, p1.standingOnPlayerId)
+
+        // P1 jumps off P2's head -> reaches above row 7 (5+ tiles above row 12 ground)
+        var minFeetY = Float.MAX_VALUE
+        repeat(35) {
+            engine.step(JumpEngine.FIXED_DT, PlayerInput(jumpHeld = true), PlayerInput.IDLE)
+            minFeetY = kotlin.math.min(minFeetY, p1.y + p1.height)
+        }
+        assertTrue(minFeetY < 7.0f, "Expected partner boost jump feet ($minFeetY) to clear 5 tiles (row 7)")
+    }
+
+    @Test
+    fun coopOnlyBalconyIsUnreachableSoloButReachableInCoop() {
+        // Level 1-1: B*BB is at row 8 (cols 35..38), COOP_PLATFORM '2222' is at row 4 (cols 35..38)
+        val solo = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val sp = solo.players[0]
+        sp.x = 36.0f
+        sp.y = 8.0f - sp.height
+        sp.onGround = true
+
+        var soloMinFeetY = Float.MAX_VALUE
+        repeat(40) {
+            solo.step(JumpEngine.FIXED_DT, PlayerInput(jumpHeld = true))
+            soloMinFeetY = kotlin.math.min(soloMinFeetY, sp.y + sp.height)
+        }
+        assertTrue(soloMinFeetY > 4.0f, "Solo player must NOT be able to reach row 4 COOP_PLATFORM (got $soloMinFeetY)")
+
+        // In 2-player co-op, P1 stands on P2 on row 8 and boosts onto row 4 COOP_PLATFORM
+        val coop = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+        val p1 = coop.players[0]
+        val p2 = coop.players[1]
+        p2.x = 36.0f
+        p2.y = 8.0f - p2.height
+        p2.onGround = true
+        p1.x = 36.0f
+        p1.y = p2.y - p1.height
+        p1.onGround = true
+        p1.standingOnPlayerId = p2.id
+
+        // Jump off partner, then release and land on the row 4 COOP_PLATFORM
+        repeat(30) { coop.step(JumpEngine.FIXED_DT, PlayerInput(jumpHeld = true), PlayerInput.IDLE) }
+        repeat(40) { coop.step(JumpEngine.FIXED_DT, PlayerInput.IDLE, PlayerInput.IDLE) }
+
+        assertTrue(p1.onGround, "P1 should land on the row 4 COOP_PLATFORM")
+        assertTrue(
+            kotlin.math.abs((p1.y + p1.height) - 4.0f) < 0.05f,
+            "Expected P1 feet on row 4 COOP_PLATFORM, got ${p1.y + p1.height}"
+        )
+    }
 }

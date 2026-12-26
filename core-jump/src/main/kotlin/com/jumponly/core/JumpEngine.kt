@@ -248,6 +248,7 @@ class JumpEngine(
         me.vx = 0f
         me.vy = 0f
         me.bubbled = false
+        me.standingOnPlayerId = 0
         me.hurtTimer = 1.2f
         emitSound(SoundEvent.RESCUE)
         spawnPopup(me.centerX, me.y, "POP!", 0xFF67E8F9)
@@ -280,10 +281,16 @@ class JumpEngine(
         }
 
         val inputs = listOf(p1Input, p2Input)
-        for (i in players.indices) {
+        val prevPlayerX = FloatArray(players.size) { players[it].x }
+        val updateOrder = if (players.size == 2 && players[0].standingOnPlayerId == players[1].id) {
+            listOf(1, 0)
+        } else {
+            players.indices.toList()
+        }
+        for (i in updateOrder) {
             val player = players[i]
             val input = inputs.getOrElse(i) { PlayerInput.IDLE }
-            updatePlayer(player, input, dt)
+            updatePlayer(player, input, dt, prevPlayerX)
         }
 
         // Check co-op rescue bubble popping when alive partner touches bubbled player
@@ -337,7 +344,7 @@ class JumpEngine(
         }
     }
 
-    private fun updatePlayer(p: PlayerEntity, input: PlayerInput, dt: Float) {
+    private fun updatePlayer(p: PlayerEntity, input: PlayerInput, dt: Float, prevPlayerX: FloatArray) {
         if (!p.alive || p.reachedGoal) return
 
         p.animTime += dt
@@ -347,6 +354,7 @@ class JumpEngine(
 
         // Co-op rescue bubble floats gently toward partner
         if (p.bubbled) {
+            p.standingOnPlayerId = 0
             p.bubbleTimer += dt
             val partner = players.firstOrNull { it.id != p.id && it.alive && !it.bubbled }
             if (partner != null) {
@@ -363,6 +371,7 @@ class JumpEngine(
             return
         }
 
+        val wasStandingOnId = p.standingOnPlayerId
         val jumpJustPressed = input.jumpHeld && !p.prevJumpHeld
         val fireJustPressed = input.firePressed && !p.prevFirePressed
         p.prevJumpHeld = input.jumpHeld
@@ -388,12 +397,21 @@ class JumpEngine(
         if (p.onGround) p.coyoteTimer = COYOTE_TIME else p.coyoteTimer = (p.coyoteTimer - dt).coerceAtLeast(0f)
         if (jumpJustPressed) p.jumpBufferTimer = JUMP_BUFFER_TIME else p.jumpBufferTimer = (p.jumpBufferTimer - dt).coerceAtLeast(0f)
 
+        var jumpedOffPartner = false
         if (p.jumpBufferTimer > 0f && p.coyoteTimer > 0f) {
-            p.vy = JUMP_VY
+            jumpedOffPartner = p.standingOnPlayerId != 0
+            p.vy = if (jumpedOffPartner) COOP_BOOST_JUMP_VY else JUMP_VY
             p.onGround = false
+            p.standingOnPlayerId = 0
             p.coyoteTimer = 0f
             p.jumpBufferTimer = 0f
-            emitSound(SoundEvent.JUMP)
+            if (jumpedOffPartner) {
+                emitSound(SoundEvent.SPRING)
+                spawnParticles(p.centerX, p.y + p.height, 0xFF38BDF8, 8)
+                spawnPopup(p.centerX, p.y - 0.1f, "BOOST!", 0xFF38BDF8)
+            } else {
+                emitSound(SoundEvent.JUMP)
+            }
         }
 
         // Variable jump height (short hop when releasing jump while moving up)
@@ -422,17 +440,39 @@ class JumpEngine(
         val grav = if (p.vy > 0f) GRAVITY * 1.15f else GRAVITY
         p.vy = (p.vy + grav * dt).coerceAtMost(MAX_FALL_SPEED)
 
-        // Move X and resolve solid walls
+        // Carry horizontally with partner if standing on their head
         val prevBottom = p.y + p.height
+        if (wasStandingOnId != 0 && !jumpedOffPartner) {
+            val hostIdx = players.indexOfFirst { it.id == wasStandingOnId }
+            if (hostIdx >= 0) {
+                val host = players[hostIdx]
+                if (host.alive && !host.bubbled && !host.reachedGoal) {
+                    val carryDx = host.x - prevPlayerX[hostIdx]
+                    if (carryDx != 0f) {
+                        val savedVx = p.vx
+                        p.x = (p.x + carryDx).coerceIn(0f, (level.width - p.width).coerceAtLeast(0f))
+                        p.vx = carryDx
+                        resolveHorizontalTiles(p)
+                        p.vx = savedVx
+                    }
+                }
+            }
+        }
+
+        // Move X and resolve solid walls
         p.x += p.vx * dt
         p.x = p.x.coerceIn(0f, (level.width - p.width).coerceAtLeast(0f))
         resolveHorizontalTiles(p)
 
-        // Move Y and resolve solid + one-way platforms
+        // Move Y and resolve solid + one-way platforms + partner head-stand
         p.onGround = false
+        p.standingOnPlayerId = 0
         p.y += p.vy * dt
         resolveVerticalTiles(p, prevBottom)
         resolveMovingPlatforms(p, prevBottom)
+        if (!p.onGround && !jumpedOffPartner) {
+            resolvePlayerStacking(p, prevBottom, wasStandingOnId)
+        }
 
         // Check tiles overlapped for coins/hazards/goal
         checkPlayerTileInteractions(p)
@@ -440,6 +480,37 @@ class JumpEngine(
         // Pit fall
         if (p.y > level.height + 1.5f) {
             losePlayerLife(p, fallOut = true)
+        }
+    }
+
+    private fun resolvePlayerStacking(p: PlayerEntity, prevBottom: Float, wasStandingOnId: Int) {
+        if (players.size < 2 || p.vy < 0f) return
+        for (other in players) {
+            if (other.id == p.id || !other.alive || other.bubbled || other.reachedGoal) continue
+            if (other.standingOnPlayerId == p.id) continue
+
+            val overlapsX = p.x + p.width > other.x + 0.08f && p.x < other.x + other.width - 0.08f
+            if (!overlapsX) continue
+
+            val wasRiding = wasStandingOnId == other.id
+            val topTolerance = if (wasRiding) 0.55f else 0.35f
+            val bottomReach = if (wasRiding) other.y - 0.15f else other.y
+            if (prevBottom <= other.y + topTolerance && p.y + p.height >= bottomReach) {
+                val targetY = other.y - p.height
+                val topRow = floor(targetY + 0.05f).toInt()
+                val leftCol = floor(p.x + 0.06f).toInt()
+                val rightCol = floor(p.x + p.width - 0.06f).toInt()
+                if ((leftCol..rightCol).any { tileAt(topRow, it).solid }) {
+                    p.y = topRow + 1f
+                    p.vy = 0f
+                    return
+                }
+                p.y = targetY
+                p.vy = 0f
+                p.onGround = true
+                p.standingOnPlayerId = other.id
+                return
+            }
         }
     }
 
@@ -1125,6 +1196,7 @@ class JumpEngine(
     private fun losePlayerLife(p: PlayerEntity, fallOut: Boolean) {
         if (!p.alive || p.bubbled) return
         p.form = PowerForm.SMALL
+        p.standingOnPlayerId = 0
         emitSound(SoundEvent.HURT)
 
         val hasAlivePartner = mode == GameMode.COOP_ONLINE &&
@@ -1415,6 +1487,7 @@ class JumpEngine(
         const val AIR_FRICTION = 8f
         const val GRAVITY = 38.0f
         const val JUMP_VY = -16.8f
+        const val COOP_BOOST_JUMP_VY = -19.0f
         const val SPRING_VY = -22.5f
         const val MAX_FALL_SPEED = 22f
         const val COYOTE_TIME = 0.11f
