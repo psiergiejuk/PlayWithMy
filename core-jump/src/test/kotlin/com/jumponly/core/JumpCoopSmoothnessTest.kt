@@ -1,0 +1,159 @@
+package com.jumponly.core
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlin.math.abs
+
+/**
+ * Płynność u drugiego gracza w co-opie online.
+ *
+ * Gospodarz liczy grę w 60 Hz i wysyła snapshoty ~40 razy na sekundę. Gość nie wykonuje
+ * [JumpEngine.step] — bez interpolacji jego świat przeskakiwałby co ~25 ms, co wygląda jak
+ * przerywanie. Te testy pilnują, że gość dosuwa się do pozycji z sieci co klatkę.
+ */
+class JumpCoopSmoothnessTest {
+
+    private val dt = JumpEngine.FIXED_DT
+    private val idle = PlayerInput.IDLE
+
+    private fun hostEngine() = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+
+    private fun guestEngine() = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+
+    @Test
+    fun guestGlidesTowardSnapshotInsteadOfJumping() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        val run = PlayerInput(right = true)
+        repeat(90) { host.step(dt, run, idle) }
+        host.drainSoundEvents()
+
+        val hostX = host.players.first().x
+        val guestStartX = guest.players.first().x
+
+        guest.applySnapshot(host.encodeSnapshot(), smooth = true)
+        val afterApplyX = guest.players.first().x
+        assertEquals(
+            guestStartX, afterApplyX, 0.001f,
+            "płynny snapshot nie może teleportować gracza — ma tylko zapisać cel"
+        )
+
+        // 6 klatek po snapshocie: gracz powinien już ruszyć, ale jeszcze nie dojść do celu
+        repeat(6) { guest.advanceRemoteInterpolation(dt) }
+        val midX = guest.players.first().x
+        assertTrue(midX > guestStartX + 0.01f, "po kilku klatkach gracz musi już płynnie się ruszać (x=$midX)")
+        assertTrue(midX < hostX - 0.01f, "po 6 klatkach nie może jeszcze dojść do pozycji z sieci (x=$midX, cel=$hostX)")
+
+        repeat(40) { guest.advanceRemoteInterpolation(dt) }
+        assertTrue(
+            abs(guest.players.first().x - hostX) < 0.05f,
+            "po ~0,75 s gość musi dogonić pozycję z sieci (x=${guest.players.first().x}, cel=$hostX)"
+        )
+    }
+
+    @Test
+    fun interpolationIsSmoothAndNeverOvershoots() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        val run = PlayerInput(right = true)
+        repeat(120) { host.step(dt, run, idle) }
+        host.drainSoundEvents()
+
+        val snapshot = host.encodeSnapshot()
+        val targetX = host.players.first().x
+        guest.applySnapshot(snapshot, smooth = true)
+
+        var prev = guest.players.first().x
+        var maxJump = 0f
+        repeat(60) {
+            guest.advanceRemoteInterpolation(dt)
+            val x = guest.players.first().x
+            maxJump = maxOf(maxJump, abs(x - prev))
+            assertTrue(x >= prev - 0.0001f, "ruch nie może się cofać (było $prev, jest $x)")
+            assertTrue(x <= targetX + 0.001f, "nie może przestrzelić celu (x=$x, cel=$targetX)")
+            prev = x
+        }
+        // 60 klatek * ~0,14 kafelka to górna granica; pojedynczy skok nie może być ogromny
+        assertTrue(maxJump < 1.2f, "pojedyncza klatka nie może skakać o $maxJump kafelka")
+    }
+
+    @Test
+    fun bigJumpsSnapImmediately() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        repeat(30) { host.step(dt, idle, idle) }
+        host.drainSoundEvents()
+
+        // teleport/odrodzenie: różnica ponad SNAP_HARD_DISTANCE -> bez wygładzania
+        host.players.first().x += 20f
+        guest.applySnapshot(host.encodeSnapshot(), smooth = true)
+        assertEquals(
+            host.players.first().x, guest.players.first().x, 0.6f,
+            "duży skok (teleport) musi być natychmiastowy"
+        )
+    }
+
+    @Test
+    fun snapshotStillUpdatesScoreStatusAndEnemiesInstantly() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        repeat(60) { host.step(dt, PlayerInput(right = true), idle) }
+        host.drainSoundEvents()
+
+        // wynik i monety ustawiamy w nagłówku snapshotu (settery w silniku są prywatne)
+        val parts = host.encodeSnapshot().split('~').toMutableList()
+        val hdr = parts[0].split('|').toMutableList()
+        hdr[2] = "777"
+        hdr[3] = "42"
+        parts[0] = hdr.joinToString("|")
+        guest.applySnapshot(parts.joinToString("~"), smooth = true)
+
+        assertEquals(42, guest.coins)
+        assertEquals(777, guest.score)
+        assertEquals(host.enemies.size, guest.enemies.size)
+        assertEquals(host.players.size, guest.players.size)
+    }
+
+    @Test
+    fun guestAdvancesParticlesWithoutRunningGameLogic() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        // wywołaj cząstki: upadek z wysokości (kurz przy lądowaniu)
+        host.players.first().y -= 3f
+        repeat(120) { host.step(dt, idle, idle) }
+        host.drainSoundEvents()
+        val snapshot = host.encodeSnapshot()
+        guest.applySnapshot(snapshot, smooth = true)
+        guest.particles.clear()
+        guest.particles += Particle(x = 5f, y = 5f, vx = 2f, vy = 0f, life = 1f, maxLife = 1f, colorArgb = 0xFFFFFFFF)
+
+        repeat(10) { guest.advanceRemoteInterpolation(dt) }
+
+        val p = guest.particles.firstOrNull()
+        assertTrue(p == null || p.x > 5f, "gość musi animować cząstki mimo braku step()")
+        assertTrue(p == null || p.life < 1f, "cząstki muszą się starzeć")
+        // a logika gry stoi: bez step() czas poziomu nie leci sam
+        val timeBefore = guest.timeLeft
+        repeat(10) { guest.advanceRemoteInterpolation(dt) }
+        assertEquals(timeBefore, guest.timeLeft, 0.0001f, "interpolacja nie może liczyć logiki gry")
+    }
+
+    @Test
+    fun interpolationSurvivesLevelEnterAndLeavesNoStaleTargets() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        val snapshot = host.encodeSnapshot()
+        guest.applySnapshot(snapshot, smooth = true)
+
+        // zmiana poziomu: cel musi zostać wyczyszczony, a gracz trafić na spawn
+        host.nextLevel()
+        repeat(5) { host.step(dt, idle, idle) }
+        host.drainSoundEvents()
+        guest.applySnapshot(host.encodeSnapshot(), smooth = true)
+        repeat(30) { guest.advanceRemoteInterpolation(dt) }
+
+        assertEquals(host.level.index, guest.level.index)
+        assertEquals(host.players.first().x, guest.players.first().x, 0.1f)
+    }
+}
