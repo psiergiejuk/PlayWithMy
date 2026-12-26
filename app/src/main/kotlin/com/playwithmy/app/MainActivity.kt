@@ -457,26 +457,28 @@ private fun PlayWithMyApp(
         }
 
         // Aktualizacja z GitHuba: okno z przyciskiem, pobranie APK i systemowy instalator.
-        UpdateDialog(
-            state = updateState,
-            isPolish = isPl,
-            onDownload = {
-                val current = updateState
-                val info = when (current) {
-                    is UpdateUiState.Available -> current.info
-                    is UpdateUiState.Failed -> current.info
-                    else -> null
-                }
-                if (info != null) startUpdateDownload(info)
-            },
-            onInstall = {
-                val apk = pendingApk[0]
-                if (apk != null && updater.canInstallPackages() && updater.install(apk)) {
-                    updateState = UpdateUiState.Idle
-                }
-            },
-            onOpenPermissionSettings = { updater.openInstallPermissionSettings() },
-            onDismiss = { updateState = UpdateUiState.Idle }
-        )
+        PlayWithMyTheme(hubSettings.theme) {
+            UpdateDialog(
+                state = updateState,
+                isPolish = isPl,
+                onDownload = {
+                    val current = updateState
+                    val info = when (current) {
+                        is UpdateUiState.Available -> current.info
+                        is UpdateUiState.Failed -> current.info
+                        else -> null
+                    }
+                    if (info != null) startUpdateDownload(info)
+                },
+                onInstall = {
+                    val apk = pendingApk[0]
+                    if (apk != null && updater.canInstallPackages() && updater.install(apk)) {
+                        updateState = UpdateUiState.Idle
+                    }
+                },
+                onOpenPermissionSettings = { updater.openInstallPermissionSettings() },
+                onDismiss = { updateState = UpdateUiState.Idle }
+            )
+        }
     }
 }

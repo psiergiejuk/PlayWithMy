@@ -1,5 +1,8 @@
 # Changelog — PlayWithMy
 
+## v2.0.1 (2026-12-26)
+- **Czytelność okna aktualizacji:** `UpdateDialog` korzysta teraz z aktywnego motywu aplikacji (`PlayWithMyTheme`) oraz kolorów `MaterialTheme.colorScheme.onSurfaceVariant` zamiast na sztywno jasnoszarego tekstu, dzięki czemu jest wyraźny również w jasnym i sepiowym motywie.
+
 ## v2.0.0 (2026-12-20)
 - **Aktualizacje prosto z GitHuba:** przy uruchomieniu aplikacja sprawdza najnowsze wydanie (`/releases/latest`), a jeśli jest nowsze — pokazuje okno z numerem wersji i opisem zmian. Przycisk **Pobierz i zainstaluj** ściąga APK i uruchamia systemowy instalator (ten sam klucz podpisu, więc aktualizacja wchodzi „na wierzch", bez utraty danych). Sprawdzanie nie częściej niż raz na 6 h; przy braku zgody na „instalowanie nieznanych aplikacji" aplikacja prowadzi użytkownika do właściwego ustawienia.
 - **Sterowanie do wyboru w Jump Bros:** w Ustawieniach można przełączyć **wirtualny drążek** (jak w PUBG) na **4 stałe przyciski ◀ ▶ ▲ ▼** (▲ = skok, ▼ = zeskok z platformy / wejście w rurę). Wybór obowiązuje też w co-opie online i jest zapamiętywany.
