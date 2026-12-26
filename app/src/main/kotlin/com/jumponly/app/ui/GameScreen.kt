@@ -590,22 +590,7 @@ private fun DrawScope.drawGameWorld(
         }
     }
 
-    // Podpowiedzi wejść do rur: zielona strzałka = skrót z bonusem, czerwona = cofnięcie
-    for (pipe in engine.level.pipes) {
-        val mouth = (0 until engine.level.height).firstOrNull { r ->
-            val t = engine.tiles[r][pipe.entryCol]
-            t == TileType.PIPE_TL || t == TileType.PIPE_TR
-        } ?: continue
-        if (mouth < 1) continue
-        val hx = (pipe.entryCol + 1f - camLeft) * tilePx
-        drawPipeEntryHint(
-            cx = hx,
-            mouthY = mouth * tilePx,
-            tile = tilePx,
-            time = worldTime,
-            bonus = pipe.kind == com.jumponly.core.PipeKind.BONUS_FORWARD
-        )
-    }
+    // Rury nie są oznaczane — gracz sam odkrywa, która prowadzi w dół (i która w podziemiach cofa).
 
     // Moving platforms
     for (pl in engine.platforms) {
@@ -625,6 +610,11 @@ private fun DrawScope.drawGameWorld(
             size = Size((pw - 6f).coerceAtLeast(0f), ph * 0.35f),
             cornerRadius = CornerRadius(ph * 0.2f, ph * 0.2f)
         )
+    }
+
+    // Podziemia: lekkie przyciemnienie całego świata (czytelny sygnał „jesteś pod spodem")
+    if (engine.inInnerWorld) {
+        drawRect(color = Color(0xFF020617).copy(alpha = 0.28f))
     }
 
     // Items

@@ -1,6 +1,7 @@
 package com.jumponly.core
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -69,6 +70,24 @@ class JumpWeaponsPipesLevelsTest {
                 flat.any { it == '1' || it == '3' || it == '4' },
                 "Level ${lvl.code} should offer a weapon pickup"
             )
+
+            // świat pod spodem
+            val inner = lvl.innerWorld
+            assertNotNull(inner, "Level ${lvl.code} should have an underground world")
+            val innerRows = inner!!.rows
+            assertEquals(Levels.HEIGHT, innerRows.size, "Level ${lvl.code}: underground must have 14 rows")
+            assertTrue(innerRows.all { it.length == inner.width }, "Level ${lvl.code}: underground rows out of sync")
+            val innerFlat = innerRows.joinToString("")
+            assertTrue(innerFlat.count { it == 'o' } >= 10, "Level ${lvl.code}: underground should be full of coins")
+            assertTrue(inner.pipes.any { it.kind == PipeKind.RETURN_TO_SURFACE }, "Level ${lvl.code}: missing return pipe")
+            assertTrue(inner.pipes.any { it.kind == PipeKind.WRONG_LOOP }, "Level ${lvl.code}: missing wrong pipe")
+            for (ip in inner.pipes) {
+                val mouth = (0 until inner.height).firstOrNull { r ->
+                    val t = Levels.charToTile(innerRows[r][ip.entryCol])
+                    t == TileType.PIPE_TL || t == TileType.PIPE_TR
+                }
+                assertNotNull(mouth, "Level ${lvl.code}: underground pipe ${ip.entryCol} has no mouth")
+            }
         }
     }
 
@@ -89,22 +108,82 @@ class JumpWeaponsPipesLevelsTest {
     // ---------------- rury ----------------
 
     @Test
-    fun bonusPipeTeleportsForwardAndRewards() {
+    fun bonusPipeLeadsIntoUndergroundWorld() {
         val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val surfaceWidth = engine.level.width
         val pipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
         putPlayerOnPipe(engine, pipe.entryCol)
-
-        val coinsBefore = engine.coins
-        val startX = engine.players.first().x
 
         stepFor(engine, 0.2f, PlayerInput(down = true))
         stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
 
+        assertTrue(engine.inInnerWorld, "pipe should drop the player into the world below")
+        assertTrue(engine.level.code.endsWith("▼"), "underground level marker expected, got ${engine.level.code}")
+        assertTrue(engine.level.width < surfaceWidth, "underground should be a small separate area")
+        assertTrue(
+            engine.items.count { it.kind == ItemKind.COIN } >= 10,
+            "underground must be full of extra coins, found ${engine.items.size} items"
+        )
         val p = engine.players.first()
-        assertTrue(p.x > startX + 3f, "bonus pipe should move the player forward, x=${p.x}")
-        assertEquals(pipe.exitCol.toFloat(), p.x, 0.6f)
-        assertEquals(coinsBefore + 5, engine.coins, "bonus pipe should pay 5 coins")
-        assertEquals(0f, p.pipeTimer, "travel should be finished")
+        assertEquals(engine.level.innerWorld?.spawnCol ?: 2, p.x.toInt(), "player appears at the underground entrance")
+        assertTrue(p.alive && engine.status == GameStatus.PLAYING)
+    }
+
+    @Test
+    fun returnPipeBringsPlayerBackToTheSurface() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        putPlayerOnPipe(engine, surfacePipe.entryCol)
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+        assertTrue(engine.inInnerWorld)
+
+        val returnPipe = engine.level.pipes.first { it.kind == PipeKind.RETURN_TO_SURFACE }
+        putPlayerOnPipe(engine, returnPipe.entryCol)
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+
+        assertFalse(engine.inInnerWorld, "return pipe should bring the player back up")
+        val p = engine.players.first()
+        assertEquals(surfacePipe.exitCol.toFloat(), p.x, 0.6f, "player lands at the surface exit column")
+        assertTrue(p.onGround, "must land on the surface ground")
+    }
+
+    @Test
+    fun wrongPipeLoopsBackToUndergroundEntrance() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        putPlayerOnPipe(engine, surfacePipe.entryCol)
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+        assertTrue(engine.inInnerWorld)
+
+        val spawnCol = engine.level.innerWorld?.spawnCol ?: 2
+        val wrongPipe = engine.level.pipes.first { it.kind == PipeKind.WRONG_LOOP }
+        putPlayerOnPipe(engine, wrongPipe.entryCol)
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+
+        assertTrue(engine.inInnerWorld, "wrong pipe keeps you underground")
+        assertEquals(spawnCol.toFloat(), engine.players.first().x, 0.6f, "wrong pipe sends you back to the entrance")
+    }
+
+    @Test
+    fun dyingUndergroundReturnsToTheSurfaceWithGrace() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        putPlayerOnPipe(engine, surfacePipe.entryCol)
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+
+        val livesBefore = engine.lives
+        engine.players.first().y = engine.level.height + 3f
+        stepFor(engine, 0.6f)
+
+        assertFalse(engine.inInnerWorld, "death underground must not leave the player stuck below")
+        assertEquals(livesBefore - 1, engine.lives)
+        assertTrue(engine.players.first().hurtTimer > 0f, "respawn grace should be active")
+        assertEquals(surfacePipe.exitCol.toFloat(), engine.players.first().x, 1.0f)
     }
 
     @Test
@@ -231,6 +310,29 @@ class JumpWeaponsPipesLevelsTest {
             guest.fireballs.any { !it.fromBoss && it.kind == WeaponKind.LASER },
             "projectile kind must survive the round trip"
         )
+    }
+
+    @Test
+    fun coopGuestFollowsHostIntoTheUnderground() {
+        val host = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+        repeat(5) { host.step(dt, PlayerInput.IDLE, PlayerInput.IDLE) }
+        val pipe = host.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        val p = host.players.first()
+        var mouth = -1
+        for (r in 0 until host.level.height) if (host.tiles[r][pipe.entryCol] == TileType.PIPE_TL) { mouth = r; break }
+        p.x = pipe.entryCol.toFloat(); p.y = mouth - p.height; p.onGround = true
+        repeat(4) { host.step(dt, PlayerInput.IDLE, PlayerInput.IDLE) }
+        repeat(20) { host.step(dt, PlayerInput(down = true), PlayerInput.IDLE) }
+        repeat(40) { host.step(dt, PlayerInput.IDLE, PlayerInput.IDLE) }
+        assertTrue(host.inInnerWorld, "precondition: host is underground")
+
+        val wire = host.encodeSnapshot()
+        val guest = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+        guest.applySnapshot(wire)
+
+        assertTrue(guest.inInnerWorld, "guest must follow the host below")
+        assertEquals(host.level.code, guest.level.code)
+        assertEquals(host.level.width, guest.level.width)
     }
 
     @Test

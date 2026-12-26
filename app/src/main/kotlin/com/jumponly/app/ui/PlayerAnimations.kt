@@ -3,7 +3,6 @@ package com.jumponly.app.ui
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.jumponly.core.PlayerEntity
@@ -102,20 +101,4 @@ fun DrawScope.drawWeaponTag(weapon: WeaponKind, cx: Float, topY: Float, sizePx: 
         end = Offset(cx, cy + radius + sizePx * 0.12f),
         strokeWidth = sizePx * 0.045f
     )
-}
-
-/** Strzałka „tu wejdziesz" nad gardzielą rury (tylko rury zdefiniowane w poziomie). */
-fun DrawScope.drawPipeEntryHint(cx: Float, mouthY: Float, tile: Float, time: Float, bonus: Boolean) {
-    val pulse = 0.55f + abs(sin(time * 3.2f)) * 0.45f
-    val color = (if (bonus) Color(0xFF34D399) else Color(0xFFF87171)).copy(alpha = pulse)
-    val w = tile * 0.34f
-    val h = tile * 0.22f
-    val top = mouthY - tile * (0.55f + pulse * 0.1f)
-    val path = Path().apply {
-        moveTo(cx - w, top)
-        lineTo(cx + w, top)
-        lineTo(cx, top + h)
-        close()
-    }
-    drawPath(path, color)
 }

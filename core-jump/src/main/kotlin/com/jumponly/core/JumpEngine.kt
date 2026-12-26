@@ -79,6 +79,16 @@ class JumpEngine(
     private var bridgeCollapseTimer = 0f
     private var nextEntityId = 1
     private var pendingLevelReload = false
+
+    /** true = aktualnie jesteśmy w świecie pod spodem (poziom „innerWorld" aktualnej planszy). */
+    var inInnerWorld: Boolean = false
+        private set
+
+    /** Indeks planszy na powierzchni, do której wracamy z podziemi. */
+    private var surfaceLevelIndex: Int = -1
+
+    /** Kolumna na powierzchni, w której gracz pojawia się po wyjściu z rury. */
+    private var surfaceReturnCol: Int = 2
     private val pendingSounds = mutableListOf<SoundEvent>()
 
     init {
@@ -97,10 +107,37 @@ class JumpEngine(
         keepPowerForms: Boolean = true,
         grantRespawnGrace: Boolean = false
     ) {
+        inInnerWorld = false
+        loadDef(Levels.byIndex(index), keepPowerForms, grantRespawnGrace)
+    }
+
+    /** Buduje definicję poziomu-podziemi na podstawie świata pod spodem rodziciela. */
+    private fun buildInnerDef(parent: LevelDef): LevelDef? {
+        val inner = parent.innerWorld ?: return null
+        return LevelDef(
+            index = parent.index,
+            code = parent.code + "▼",
+            namePl = parent.namePl + " — podziemia",
+            nameEn = parent.nameEn + " — underground",
+            theme = parent.theme,
+            rows = inner.rows,
+            timeLimitSec = inner.timeLimitSec,
+            platforms = emptyList(),
+            pipes = inner.pipes,
+            innerWorld = null
+        )
+    }
+
+    /** Wspólny loader: przyjmuje gotową definicję (powierzchnia albo podziemia). */
+    private fun loadDef(
+        def: LevelDef,
+        keepPowerForms: Boolean,
+        grantRespawnGrace: Boolean
+    ) {
         val oldP1Form = players.getOrNull(0)?.form ?: PowerForm.SMALL
         val oldP2Form = players.getOrNull(1)?.form ?: PowerForm.SMALL
 
-        level = Levels.byIndex(index)
+        level = def
         tiles = Array(level.height) { r ->
             Array(level.width) { c ->
                 Levels.charToTile(level.rows[r][c])
@@ -334,6 +371,11 @@ class JumpEngine(
     private fun consumePendingLevelReload(): Boolean {
         if (!pendingLevelReload) return false
         pendingLevelReload = false
+        if (inInnerWorld) {
+            // Śmierć w podziemiach: wracamy na powierzchnię przy wejściu, z nietykalnością.
+            returnToSurface(landingCol = surfaceReturnCol, grantRespawnGrace = true)
+            return true
+        }
         loadLevel(level.index, keepPowerForms = false, grantRespawnGrace = true)
         return true
     }
@@ -655,6 +697,53 @@ class JumpEngine(
         }
     }
 
+    /** Wchodzi rurą do świata pod spodem. Zwraca true, jeśli się udało. */
+    private fun enterInnerWorld(returnCol: Int): Boolean {
+        val innerDef = buildInnerDef(level) ?: return false
+        surfaceLevelIndex = level.index
+        surfaceReturnCol = returnCol
+        inInnerWorld = true
+        loadDef(innerDef, keepPowerForms = true, grantRespawnGrace = false)
+        val spawnCol = level.innerWorld?.spawnCol ?: 2
+        placePlayerOnGround(spawnCol.coerceIn(0, level.width - 2))
+        spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "PODZIEMIA!", 0xFF34D399)
+        emitSound(SoundEvent.RESCUE)
+        return true
+    }
+
+    /** Wraca na powierzchnię (po wyjściu z rury albo po śmierci w podziemiach). */
+    private fun returnToSurface(landingCol: Int, grantRespawnGrace: Boolean) {
+        val target = if (surfaceLevelIndex > 0) surfaceLevelIndex else level.index
+        inInnerWorld = false
+        loadDef(Levels.byIndex(target), keepPowerForms = true, grantRespawnGrace = grantRespawnGrace)
+        placePlayerOnGround(landingCol.coerceIn(0, level.width - 2))
+        if (grantRespawnGrace) {
+            players.forEach { it.hurtTimer = SPAWN_INVULN_SEC }
+        }
+    }
+
+    /** Stawia gracza na gruncie w podanej kolumnie (na wysokości pierwszego litego kafla od dołu). */
+    private fun placePlayerOnGround(col: Int) {
+        for (p in players) {
+            val c = col.coerceIn(0, level.width - 1)
+            var groundRow = level.height - 1
+            for (r in level.height - 1 downTo 1) {
+                if (tileAt(r, c).solid && !tileAt(r - 1, c).solid) {
+                    groundRow = r
+                    break
+                }
+            }
+            p.x = c.toFloat()
+            p.y = groundRow - p.height
+            p.vx = 0f
+            p.vy = 0f
+            p.onGround = true
+            p.dropThroughTimer = 0f
+            p.pipeTimer = 0f
+            p.pipeIndex = -1
+        }
+    }
+
     /** Kończy przejazd rurą: teleport na wyjście + ewentualna nagroda dla rury bonusowej. */
     private fun finishPipeTravel(p: PlayerEntity) {
         val idx = p.pipeIndex
@@ -663,31 +752,39 @@ class JumpEngine(
         if (idx !in level.pipes.indices) return
         val spec = level.pipes[idx]
 
-        val exitCol = spec.exitCol.coerceIn(0, level.width - 2)
-        val groundRow = (0 until level.height).firstOrNull { r -> tileAt(r, exitCol).solid }
-            ?: (level.height - 1)
-        p.x = exitCol.toFloat()
-        p.y = groundRow - p.height
-        p.vx = 0f
-        p.vy = 0f
-        p.onGround = true
-        p.dropThroughTimer = 0f
         spawnParticles(p.centerX, p.centerY, 0xFF94A3B8, 10)
 
         when (spec.kind) {
+            // Rura na powierzchni: przede wszystkim prowadzi do świata pod spodem.
             PipeKind.BONUS_FORWARD -> {
+                if (!inInnerWorld && enterInnerWorld(returnCol = spec.exitCol)) return
+                // brak podziemi w tej planszy — zachowujemy stare zachowanie (skrót do przodu)
+                placePlayerOnGround(spec.exitCol)
                 coins += 5
                 score += 500
-                if (p.form == PowerForm.SMALL) {
-                    val bottom = p.y + p.height
-                    p.form = PowerForm.BIG
-                    p.y = bottom - p.height
-                }
-                spawnPopup(p.centerX, p.y, "BONUS!", 0xFF34D399)
+                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "BONUS!", 0xFF34D399)
                 emitSound(SoundEvent.POWER_UP)
             }
+
             PipeKind.PENALTY_BACKWARD -> {
-                spawnPopup(p.centerX, p.y, "OOPS!", 0xFFF87171)
+                placePlayerOnGround(spec.exitCol)
+                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "OOPS!", 0xFFF87171)
+                emitSound(SoundEvent.BUMP)
+            }
+
+            // Wyjście z podziemi na powierzchnię — w kolumnie zapisanej przy wejściu.
+            PipeKind.RETURN_TO_SURFACE -> {
+                val landing = if (inInnerWorld) surfaceReturnCol else spec.exitCol
+                returnToSurface(landingCol = landing, grantRespawnGrace = false)
+                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "NA GÓRĘ!", 0xFF34D399)
+                emitSound(SoundEvent.POWER_UP)
+            }
+
+            // Zła rura: cofa do wejścia do podziemi (pętla).
+            PipeKind.WRONG_LOOP -> {
+                val back = level.innerWorld?.spawnCol ?: 2
+                placePlayerOnGround(back)
+                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "ZŁA RURA!", 0xFFF87171)
                 emitSound(SoundEvent.BUMP)
             }
         }
@@ -1485,6 +1582,7 @@ class JumpEngine(
         append(coins).append('|')
         append(lives).append('|')
         append(f2(timeLeft)).append('|')
+        append(if (inInnerWorld) 1 else 0).append('|')
         append(if (axeTriggered) 1 else 0).append('|')
         append(if (bossDefeated) 1 else 0).append('~')
 
@@ -1543,16 +1641,35 @@ class JumpEngine(
         if (hdr.size < 8) return
 
         val snapLevel = hdr[0].toIntOrNull() ?: return
+        // Nagłówek: [0]=poziom [1]=status [2]=wynik [3]=monety [4]=życia [5]=czas [6]=inner [7]=topór [8]=boss
+        // (stary format bez [6] przesuwa indeksy — rozpoznajemy go po długości)
+        val hasInnerFlag = hdr.size >= 9
+        val wantInner = hasInnerFlag && hdr[6] == "1"
+        val axeIdx = if (hasInnerFlag) 7 else 6
+        val bossIdx = axeIdx + 1
+
         if (snapLevel != level.index) {
+            inInnerWorld = false
             loadLevel(snapLevel, keepPowerForms = true)
+        }
+        val innerDef = buildInnerDef(Levels.byIndex(if (snapLevel > 0) snapLevel else level.index))
+        if (wantInner != inInnerWorld && innerDef != null) {
+            if (wantInner) {
+                surfaceLevelIndex = snapLevel
+                inInnerWorld = true
+                loadDef(innerDef, keepPowerForms = true, grantRespawnGrace = false)
+            } else {
+                inInnerWorld = false
+                loadDef(Levels.byIndex(surfaceLevelIndex.takeIf { it > 0 } ?: snapLevel), keepPowerForms = true, grantRespawnGrace = false)
+            }
         }
         status = runCatching { GameStatus.valueOf(hdr[1]) }.getOrDefault(GameStatus.PLAYING)
         score = hdr[2].toIntOrNull() ?: score
         coins = hdr[3].toIntOrNull() ?: coins
         lives = hdr[4].toIntOrNull() ?: lives
         timeLeft = hdr[5].toFloatOrNull() ?: timeLeft
-        axeTriggered = hdr[6] == "1"
-        bossDefeated = hdr[7] == "1"
+        axeTriggered = hdr.getOrNull(axeIdx) == "1"
+        bossDefeated = hdr.getOrNull(bossIdx) == "1"
 
         // Players
         val pTokens = sections[1].split(';').filter { it.isNotBlank() }

@@ -326,10 +326,30 @@ data class EnemySpawn(
 )
 
 enum class PipeKind {
-    /** Przenosi do przodu i nagradza (monety / power-up). */
+    /** Rura na powierzchni: prowadzi do świata pod spodem (albo, gdy go brak, przenosi do przodu). */
     BONUS_FORWARD,
-    /** Przenosi do tyłu i nic nie daje. */
-    PENALTY_BACKWARD
+    /** Rura-pułapka na powierzchni: cofa gracza, nic nie daje. */
+    PENALTY_BACKWARD,
+    /** Rura w podziemiach: wyjście na powierzchnię w kolumnie [PipeSpec.exitCol]. */
+    RETURN_TO_SURFACE,
+    /** Zła rura w podziemiach: cofa do wejścia do podziemi (pętla, traci się czas). */
+    WRONG_LOOP
+}
+
+/**
+ * Świat pod spodem („inner world"): osobna, mniejsza plansza z ekstra monetami,
+ * do której wchodzi się rurą i z której wraca się rurą.
+ */
+data class InnerWorldDef(
+    val rows: List<String>,
+    val timeLimitSec: Int = 150,
+    /** Rury wewnątrz podziemi: RETURN_TO_SURFACE i WRONG_LOOP. */
+    val pipes: List<PipeSpec> = emptyList(),
+    /** Kolumna, w której gracz pojawia się po wejściu do podziemi. */
+    val spawnCol: Int = 2
+) {
+    val height: Int get() = rows.size
+    val width: Int get() = rows.firstOrNull()?.length ?: 0
 }
 
 /**
@@ -352,7 +372,9 @@ data class LevelDef(
     val timeLimitSec: Int = 180,
     val platforms: List<PlatformSpec> = emptyList(),
     /** Rury, do których można wejść (wejście = stanąć nad [PipeSpec.entryCol] i nacisnąć „w dół"). */
-    val pipes: List<PipeSpec> = emptyList()
+    val pipes: List<PipeSpec> = emptyList(),
+    /** Świat pod spodem, do którego prowadzą rury bonusowe (null = brak podziemi). */
+    val innerWorld: InnerWorldDef? = null
 ) {
     val height: Int get() = rows.size
     val width: Int get() = rows.firstOrNull()?.length ?: 0
