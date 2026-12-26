@@ -100,6 +100,9 @@ fun GameScreen(
     var jumpHeld by remember { mutableStateOf(false) }
     var runHeld by remember { mutableStateOf(false) }
     var fireHeld by remember { mutableStateOf(false) }
+    // Oś Y wirtualnego drążka (w dół = zeskok z platformy / wejście do rury) i auto-bieg.
+    var downHeld by remember { mutableStateOf(false) }
+    var stickRun by remember { mutableStateOf(false) }
 
     var renderTick by remember { mutableIntStateOf(0) }
     var cameraX by remember(engine) { mutableFloatStateOf(0f) }
@@ -116,8 +119,9 @@ fun GameScreen(
         left = leftHeld,
         right = rightHeld,
         jumpHeld = jumpHeld,
-        runHeld = runHeld,
-        firePressed = fireHeld
+        runHeld = runHeld || stickRun,
+        firePressed = fireHeld,
+        down = downHeld
     )
     val currentInputState by rememberUpdatedState(currentInput)
 
@@ -132,6 +136,8 @@ fun GameScreen(
             jumpHeld = false
             runHeld = false
             fireHeld = false
+            downHeld = false
+            stickRun = false
         }
     }
 
@@ -387,61 +393,17 @@ fun GameScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                // Left/Right dual thumb D-Pad with slide support
-                Box(
-                    modifier = Modifier
-                        .size(width = 168.dp, height = 74.dp)
-                        .clip(RoundedCornerShape(37.dp))
-                        .background(Color.Black.copy(alpha = 0.36f))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(37.dp))
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    var l = false
-                                    var r = false
-                                    event.changes.forEach { change ->
-                                        if (change.pressed) {
-                                            if (change.position.x < w * 0.5f) l = true else r = true
-                                        }
-                                    }
-                                    leftHeld = l
-                                    rightHeld = r
-                                }
-                            }
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .background(if (leftHeld) Color.White.copy(alpha = 0.28f) else Color.Transparent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("◀", fontSize = 26.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(38.dp)
-                                .background(Color.White.copy(alpha = 0.25f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .background(if (rightHeld) Color.White.copy(alpha = 0.28f) else Color.Transparent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("▶", fontSize = 26.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
+                // Wirtualny drążek (jak w PUBG): analogowe wychylenie, martwa strefa, auto-bieg.
+                VirtualJoystick(
+                    sizeDp = 186.dp,
+                    knobDp = 76.dp,
+                    onVectorChange = { x, y ->
+                        leftHeld = x < -0.02f
+                        rightHeld = x > 0.02f
+                        downHeld = y > 0.55f
+                        stickRun = kotlin.math.abs(x) > 0.82f
                     }
-                }
+                )
 
                 // Right action pads: FIRE/RUN + big JUMP
                 Row(
