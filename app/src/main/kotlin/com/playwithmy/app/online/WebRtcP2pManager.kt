@@ -81,6 +81,12 @@ class WebRtcP2pManager(
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
+
+    /**
+     * Osobny, NIEZAWODNY (bez retransmisji) i nieuporządkowany kanał tylko dla rozgrywki.
+     * Dzięki temu zgubiony pakiet nie blokuje kolejki (head-of-line) i czat/pliki nie dławią gry.
+     */
+    private var gameChannel: DataChannel? = null
     private var signalSocket: WebSocket? = null
     private var isHost: Boolean = false
 
@@ -148,7 +154,7 @@ class WebRtcP2pManager(
                 }
 
                 override fun onDataChannel(dc: DataChannel) {
-                    attachDataChannel(dc)
+                    if (dc.label() == GAME_CHANNEL_LABEL) attachGameChannel(dc) else attachDataChannel(dc)
                 }
 
                 override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
@@ -207,6 +213,13 @@ class WebRtcP2pManager(
         if (asHost) {
             val dc = pc.createDataChannel("playwithmy-game", DataChannel.Init())
             attachDataChannel(dc)
+            runCatching {
+                val rtInit = DataChannel.Init().apply {
+                    ordered = false
+                    maxRetransmits = 0
+                }
+                attachGameChannel(pc.createDataChannel(GAME_CHANNEL_LABEL, rtInit))
+            }.onFailure { Log.w(TAG, "game channel failed: ${it.message}") }
         }
 
         signalSocket = api.connectSignalSocket(
@@ -244,23 +257,46 @@ class WebRtcP2pManager(
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                val bytes = ByteArray(buffer.data.remaining())
-                buffer.data.get(bytes)
-                val text = String(bytes, StandardCharsets.UTF_8)
-                val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-                val type = json.optString("type")
-                if (type == "offer" || type == "answer" || type == "ice") {
-                    // P2P renegotiation for toggling camera/mic without server!
-                    handleSignalingMessage(json)
-                } else if (type == "media_state") {
-                    if (json.has("camera")) {
-                        _remoteCameraEnabled.value = json.optBoolean("camera", false)
-                    }
-                } else {
-                    onDataMessage(json)
-                }
+                dispatchIncoming(buffer, allowSignaling = true)
             }
         })
+    }
+
+    /** Szybki kanał gry: te same wiadomości, ale mogą przychodzić w innej kolejności i mogą ginąć. */
+    private fun attachGameChannel(dc: DataChannel) {
+        gameChannel = dc
+        dc.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) = Unit
+
+            override fun onStateChange() {
+                if (dc.state() == DataChannel.State.CLOSED && gameChannel === dc) {
+                    gameChannel = null
+                }
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                // sygnalizacja chodzi tylko kanałem głównym
+                dispatchIncoming(buffer, allowSignaling = false)
+            }
+        })
+    }
+
+    private fun dispatchIncoming(buffer: DataChannel.Buffer, allowSignaling: Boolean) {
+        val bytes = ByteArray(buffer.data.remaining())
+        buffer.data.get(bytes)
+        val text = String(bytes, StandardCharsets.UTF_8)
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val type = json.optString("type")
+        if (allowSignaling && (type == "offer" || type == "answer" || type == "ice")) {
+            // P2P renegotiation for toggling camera/mic without server!
+            handleSignalingMessage(json)
+        } else if (type == "media_state") {
+            if (json.has("camera")) {
+                _remoteCameraEnabled.value = json.optBoolean("camera", false)
+            }
+        } else {
+            onDataMessage(json)
+        }
     }
 
     private fun handleSignalingMessage(msg: JSONObject) {
@@ -382,6 +418,20 @@ class WebRtcP2pManager(
         val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
         return dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
     }
+
+    /**
+     * Wysyła wiadomość rozgrywki: najpierw szybkim, niezawodnym kanałem, a gdy go nie ma
+     * (starsza wersja po drugiej stronie), kanałem głównym.
+     */
+    fun sendGameJson(payload: JSONObject): Boolean {
+        val dc = gameChannel
+        if (dc != null && dc.state() == DataChannel.State.OPEN) {
+            val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+            if (dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))) return true
+        }
+        return sendJson(payload)
+    }
+
 
     fun setMicEnabled(enabled: Boolean) {
         val pc = peerConnection ?: return
@@ -546,6 +596,7 @@ class WebRtcP2pManager(
 
     companion object {
         private const val TAG = "WebRtcP2pManager"
+        private const val GAME_CHANNEL_LABEL = "playwithmy-game-rt"
         private const val CONNECT_TIMEOUT_MS = 25_000L
     }
 }

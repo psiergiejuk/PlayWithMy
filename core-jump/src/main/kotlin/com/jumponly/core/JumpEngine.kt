@@ -80,6 +80,12 @@ class JumpEngine(
     private var nextEntityId = 1
     private var pendingLevelReload = false
 
+    // --- Płynne odtwarzanie stanu u gościa (interpolacja snapshotów) ---
+    /** Pozycje docelowe z ostatniego snapshotu: id -> [x, y]. */
+    private val playerSnapTargets = HashMap<Int, FloatArray>()
+    private val enemySnapTargets = HashMap<Int, FloatArray>()
+    private val fireballSnapTargets = HashMap<Int, FloatArray>()
+
     /** true = aktualnie jesteśmy w świecie pod spodem (poziom „innerWorld" aktualnej planszy). */
     var inInnerWorld: Boolean = false
         private set
@@ -1634,7 +1640,13 @@ class JumpEngine(
         })
     }
 
-    fun applySnapshot(raw: String) {
+    fun applySnapshot(raw: String, smooth: Boolean = false) {
+        // Gość gra w 60 fps, a snapshoty przychodzą ~40 razy na sekundę: zamiast przeskakiwać
+        // do pozycji z sieci, zapamiętujemy je jako cel i dosuwamy się do nich co klatkę.
+        val oldPlayers = if (smooth) players.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
+        val oldEnemies = if (smooth) enemies.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
+        val oldFireballs = if (smooth) fireballs.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
+
         val sections = raw.split('~')
         if (sections.size < 7) return
         val hdr = sections[0].split('|')
@@ -1786,12 +1798,78 @@ class JumpEngine(
                 platforms[idx].y = f[2].toFloatOrNull() ?: platforms[idx].y
             }
         }
+
+        if (smooth) {
+            playerSnapTargets.clear()
+            for (p in players) {
+                val prev = oldPlayers[p.id] ?: continue
+                val tx = p.x
+                val ty = p.y
+                if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+                p.x = prev[0]
+                p.y = prev[1]
+                playerSnapTargets[p.id] = floatArrayOf(tx, ty)
+            }
+            enemySnapTargets.clear()
+            for (e in enemies) {
+                val prev = oldEnemies[e.id] ?: continue
+                val tx = e.x
+                val ty = e.y
+                if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+                e.x = prev[0]
+                e.y = prev[1]
+                enemySnapTargets[e.id] = floatArrayOf(tx, ty)
+            }
+            fireballSnapTargets.clear()
+            for (f in fireballs) {
+                val prev = oldFireballs[f.id] ?: continue
+                val tx = f.x
+                val ty = f.y
+                if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+                f.x = prev[0]
+                f.y = prev[1]
+                fireballSnapTargets[f.id] = floatArrayOf(tx, ty)
+            }
+        }
+    }
+
+    /**
+     * Wywoływane co klatkę u gościa: płynnie dosuwa obiekty do pozycji z ostatniego snapshotu
+     * (ruch wygląda jak 60 fps zamiast skoków co ~25–65 ms) i animuje efekty, których gość
+     * nie liczy sam, bo nie wykonuje [step].
+     */
+    fun advanceRemoteInterpolation(dt: Float) {
+        if (dt <= 0f) return
+        val step = dt.coerceAtMost(0.05f)
+        val k = (1f - kotlin.math.exp(-step / SNAP_SMOOTH_TAU)).coerceIn(0f, 1f)
+        for (p in players) {
+            val t = playerSnapTargets[p.id] ?: continue
+            p.x += (t[0] - p.x) * k
+            p.y += (t[1] - p.y) * k
+        }
+        for (e in enemies) {
+            val t = enemySnapTargets[e.id] ?: continue
+            e.x += (t[0] - e.x) * k
+            e.y += (t[1] - e.y) * k
+        }
+        for (f in fireballs) {
+            val t = fireballSnapTargets[f.id] ?: continue
+            f.x += (t[0] - f.x) * k
+            f.y += (t[1] - f.y) * k
+        }
+        updateParticlesAndPopups(step)
     }
 
     private fun f2(value: Float): String = ((value * 100f).toInt() / 100f).toString()
 
     companion object {
         const val FIXED_DT = 1f / 60f
+
+        /** Powyżej tylu kafelków różnicy uznajemy, że to teleport/odrodzenie — skok bez wygładzania. */
+        const val SNAP_HARD_DISTANCE = 5f
+
+        /** Stała czasowa dosuwania do pozycji z snapshotu (sekundy). */
+        const val SNAP_SMOOTH_TAU = 0.045f
         const val WALK_SPEED = 6.2f
         const val RUN_SPEED = 8.8f
         const val GROUND_ACCEL = 36f

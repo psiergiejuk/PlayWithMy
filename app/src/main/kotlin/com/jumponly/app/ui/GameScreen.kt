@@ -125,9 +125,9 @@ fun GameScreen(
     )
     val currentInputState by rememberUpdatedState(currentInput)
 
-    LaunchedEffect(currentInput) {
-        onLocalInputState(currentInput)
-    }
+    // Wejście wysyłamy z pętli klatki tylko wtedy, gdy naprawdę się zmieniło — mniej pakietów i brak
+    // gubionych zdarzeń (LaunchedEffect anulował się przy szybkich zmianach kierunku).
+    val lastSentInputCode = remember { arrayOfNulls<String>(1) }
 
     LaunchedEffect(engine.status) {
         if (engine.status != GameStatus.PLAYING) {
@@ -172,8 +172,16 @@ fun GameScreen(
                         onHostStepState?.invoke()
                     }
                 } else {
-                    // Guest still clears queued sounds safely
+                    // Gość nie liczy gry — dosuwa obiekty do pozycji z ostatniego snapshotu,
+                    // dzięki czemu ruch wygląda płynnie mimo ~40 snapshotów na sekundę.
+                    engine.advanceRemoteInterpolation(dt)
                     engine.drainSoundEvents()
+                }
+
+                val code = currentInputState.encode()
+                if (code != lastSentInputCode[0]) {
+                    lastSentInputCode[0] = code
+                    onLocalInputState(currentInputState)
                 }
 
                 // Trigger clear callback once per cleared stage
@@ -398,8 +406,10 @@ fun GameScreen(
                     sizeDp = 186.dp,
                     knobDp = 76.dp,
                     onVectorChange = { x, y ->
-                        leftHeld = x < -0.02f
-                        rightHeld = x > 0.02f
+                        // Histereza: wchodzimy w kierunek przy 0.18, wychodzimy przy 0.10 —
+                        // wcześniejsze 0.02 powodowało migotanie lewo/prawo i lawinę pakietów w co-opie.
+                        leftHeld = if (leftHeld) x < -0.10f else x < -0.18f
+                        rightHeld = if (rightHeld) x > 0.10f else x > 0.18f
                         downHeld = y > 0.55f
                         stickRun = kotlin.math.abs(x) > 0.82f
                     }

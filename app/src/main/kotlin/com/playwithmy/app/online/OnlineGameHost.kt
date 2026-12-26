@@ -25,6 +25,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.random.Random
 
+/** Co ile gospodarz wysyła snapshot stanu gry (~40 razy na sekundę — dość, by gość płynnie interpolował). */
+private const val JUMP_SNAPSHOT_INTERVAL_MS = 24L
+
 @Composable
 fun OnlineGameHost(
     activeGame: ActiveOnlineGame,
@@ -656,7 +659,10 @@ private fun OnlineJumpGame(
         )
     }
     var remoteGuestInput by remember(activeGame) { mutableStateOf(com.jumponly.core.PlayerInput.IDLE) }
-    var lastSnapSentMs by remember(activeGame) { mutableLongStateOf(0L) }
+    // Licznik czasu wysyłki trzymamy poza stanem Compose — inaczej co ~24 ms wymuszał rekombinację.
+    val snapClock = remember(activeGame) { longArrayOf(0L) }
+    val snapSeq = remember(activeGame) { intArrayOf(0) }
+    var lastSnapSeqApplied by remember(activeGame) { mutableIntStateOf(-1) }
     var soundEnabled by remember { mutableStateOf(true) }
     var recordedVictory by remember(activeGame) { mutableStateOf(false) }
     val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
@@ -667,13 +673,20 @@ private fun OnlineJumpGame(
                 "jump_in" -> {
                     if (isHost) {
                         remoteGuestInput = com.jumponly.core.PlayerInput.decode(msg.optString("d", "00000"))
+                        // nowe wejście -> wyślij stan od razu, bez czekania na kolejny tick wysyłki
+                        snapClock[0] = 0L
                     }
                 }
                 "jump_snap" -> {
                     if (!isHost) {
-                        engine.applySnapshot(msg.optString("s", ""))
-                        if (engine.status == com.jumponly.core.GameStatus.PLAYING) {
-                            recordedVictory = false
+                        // Kanał bez retransmisji: pakiety mogą się wyprzedzić, więc bierzemy tylko nowsze.
+                        val seq = msg.optInt("q", -1)
+                        if (seq < 0 || seq > lastSnapSeqApplied) {
+                            lastSnapSeqApplied = seq
+                            engine.applySnapshot(msg.optString("s", ""), smooth = true)
+                            if (engine.status == com.jumponly.core.GameStatus.PLAYING) {
+                                recordedVictory = false
+                            }
                         }
                     }
                 }
@@ -719,23 +732,23 @@ private fun OnlineJumpGame(
                     if (engine.status == com.jumponly.core.GameStatus.VICTORY) engine.restartFromBeginning()
                     else engine.restartRun()
                 } else {
-                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_reset"))
+                    onlineViewModel.sendP2pGameMessage(JSONObject().put("type", "jump_reset"))
                 }
             },
             onNextLevel = {
                 if (isHost) engine.nextLevel()
-                else onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_next"))
+                else onlineViewModel.sendP2pGameMessage(JSONObject().put("type", "jump_next"))
             },
             onTeleportToPartner = {
                 if (isHost) {
                     engine.teleportToPartner(1)
                 } else {
-                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_tp").put("id", 2))
+                    onlineViewModel.sendP2pGameMessage(JSONObject().put("type", "jump_tp").put("id", 2))
                 }
             },
             onLocalInputChanged = { input ->
                 if (!isHost) {
-                    onlineViewModel.sendP2pMessage(
+                    onlineViewModel.sendP2pGameMessage(
                         JSONObject()
                             .put("type", "jump_in")
                             .put("d", input.encode())
@@ -761,11 +774,14 @@ private fun OnlineJumpGame(
             onHostStepFrame = if (isHost) {
                 {
                     val now = System.currentTimeMillis()
-                    if (now - lastSnapSentMs >= 65L) {
-                        lastSnapSentMs = now
-                        onlineViewModel.sendP2pMessage(
+                    if (now - snapClock[0] >= JUMP_SNAPSHOT_INTERVAL_MS) {
+                        snapClock[0] = now
+                        snapSeq[0] += 1
+                        onlineViewModel.sendP2pGameMessage(
                             JSONObject()
                                 .put("type", "jump_snap")
+                                .put("q", snapSeq[0])
+                                .put("t", now)
                                 .put("s", engine.encodeSnapshot())
                         )
                     }
