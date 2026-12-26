@@ -267,6 +267,10 @@ private fun LevelCard(
         LevelTheme.VALLEY -> Color(0xFFF59E0B)
         LevelTheme.DEPTHS -> Color(0xFFEA580C)
         LevelTheme.CASTLE -> Color(0xFFDC2626)
+        LevelTheme.FOREST -> Color(0xFF10B981)
+        LevelTheme.ICE -> Color(0xFF38BDF8)
+        LevelTheme.DESERT -> Color(0xFFD97706)
+        LevelTheme.VOLCANO -> Color(0xFF9333EA)
     }
     Surface(
         modifier = modifier

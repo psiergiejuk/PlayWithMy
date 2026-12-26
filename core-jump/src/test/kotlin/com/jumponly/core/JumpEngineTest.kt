@@ -69,8 +69,32 @@ class JumpEngineTest {
     }
 
     @Test
-    fun castleAxeTriggersBridgeCollapseAndVictory() {
-        val engine = JumpEngine(initialLevelIndex = 6, mode = GameMode.SOLO)
+    fun castleAxeTriggersBridgeCollapseAndStageProgression() {
+        // Mid-game boss level 6 -> LEVEL_CLEAR
+        val lvl6 = JumpEngine(initialLevelIndex = 6, mode = GameMode.SOLO)
+        touchAxe(lvl6)
+        assertTrue(lvl6.axeTriggered)
+        assertTrue(lvl6.bossDefeated)
+        assertEquals(GameStatus.LEVEL_CLEAR, lvl6.status)
+
+        // Mid-game boss level 12 (Frost Titan) -> LEVEL_CLEAR
+        val lvl12 = JumpEngine(initialLevelIndex = 12, mode = GameMode.SOLO)
+        assertTrue(lvl12.enemies.any { it.kind == EnemyKind.FROST_BOSS && it.hp == 4 })
+        touchAxe(lvl12)
+        assertTrue(lvl12.axeTriggered)
+        assertTrue(lvl12.bossDefeated)
+        assertEquals(GameStatus.LEVEL_CLEAR, lvl12.status)
+
+        // Grand finale level 16 (Shadow Emperor) -> VICTORY
+        val lvl16 = JumpEngine(initialLevelIndex = 16, mode = GameMode.SOLO)
+        assertTrue(lvl16.enemies.any { it.kind == EnemyKind.SHADOW_BOSS && it.hp == 5 })
+        touchAxe(lvl16)
+        assertTrue(lvl16.axeTriggered)
+        assertTrue(lvl16.bossDefeated)
+        assertEquals(GameStatus.VICTORY, lvl16.status)
+    }
+
+    private fun touchAxe(engine: JumpEngine) {
         val p1 = engine.players.first()
         var axeRow = -1
         var axeCol = -1
@@ -86,10 +110,88 @@ class JumpEngineTest {
         p1.x = axeCol.toFloat()
         p1.y = axeRow.toFloat()
         engine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+    }
 
-        assertTrue(engine.axeTriggered)
-        assertTrue(engine.bossDefeated)
-        assertEquals(GameStatus.VICTORY, engine.status)
+    @Test
+    fun spikyDamagesOnStompButIsDefeatedByFireball() {
+        val engine = JumpEngine(initialLevelIndex = 7, mode = GameMode.SOLO)
+        val p1 = engine.players.first()
+        val spiky = engine.enemies.first { it.kind == EnemyKind.SPIKY }
+
+        // Stomping Spiky while BIG shrinks player instead of killing Spiky
+        p1.form = PowerForm.BIG
+        p1.x = spiky.x
+        p1.y = spiky.y - p1.height + 0.1f
+        p1.vy = 5.0f
+        engine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE)
+        assertEquals(PowerForm.SMALL, p1.form)
+        assertTrue(spiky.alive && spiky.squashTimer == 0f)
+
+        // Fireball defeats Spiky
+        p1.form = PowerForm.FIRE
+        p1.hurtTimer = 0f
+        p1.x = spiky.x - 2.2f
+        p1.y = 12f - p1.height
+        p1.vx = 0f
+        p1.vy = 0f
+        p1.facingRight = true
+        engine.step(JumpEngine.FIXED_DT, PlayerInput(firePressed = true))
+        repeat(40) { engine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE) }
+        assertFalse(
+            engine.enemies.any { it.id == spiky.id && it.squashTimer == 0f },
+            "Expected fireball to defeat Spiky"
+        )
+    }
+
+    @Test
+    fun flierHoversAndShooterFiresEmbers() {
+        val flierEngine = JumpEngine(initialLevelIndex = 7, mode = GameMode.SOLO)
+        val flier = flierEngine.enemies.first { it.kind == EnemyKind.FLIER }
+        val startY = flier.y
+        repeat(45) { flierEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE) }
+        assertTrue(flier.alive, "Flier should stay airborne and not fall into pits")
+        assertTrue(kotlin.math.abs(flier.y - startY) < 1.5f, "Flier should oscillate near baseY")
+
+        val shooterEngine = JumpEngine(initialLevelIndex = 9, mode = GameMode.SOLO)
+        val shooter = shooterEngine.enemies.first { it.kind == EnemyKind.SHOOTER }
+        val p1 = shooterEngine.players.first()
+        p1.x = (shooter.x - 4f).coerceAtLeast(1f)
+        p1.y = shooter.y
+        repeat(150) { shooterEngine.step(JumpEngine.FIXED_DT, PlayerInput.IDLE) }
+        assertTrue(shooterEngine.fireballs.any { it.fromBoss }, "Shooter should fire embers when player is nearby")
+    }
+
+    @Test
+    fun levelCoinsResetsOnNextLevelWhileRunCoinsPersist() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val p1 = engine.players.first()
+        val qCol = engine.level.rows[8].indexOf('?')
+        p1.x = qCol + 0.1f
+        p1.y = 9.05f
+        p1.vy = -8.0f
+        p1.onGround = false
+        engine.step(JumpEngine.FIXED_DT, PlayerInput(jumpHeld = true))
+        assertEquals(1, engine.coins)
+        assertEquals(1, engine.levelCoins)
+
+        engine.nextLevel()
+        assertEquals(1, engine.coins)
+        assertEquals(0, engine.levelCoins)
+    }
+
+    @Test
+    fun bossSnapshotPreservesShadowBossDimensionsAndHp() {
+        val host = JumpEngine(initialLevelIndex = 16, mode = GameMode.COOP_ONLINE)
+        val encoded = host.encodeSnapshot()
+        val guest = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
+        guest.applySnapshot(encoded)
+
+        assertEquals(16, guest.level.index)
+        val boss = guest.enemies.firstOrNull { it.kind == EnemyKind.SHADOW_BOSS }
+        assertTrue(boss != null, "Guest snapshot should include Shadow Emperor")
+        assertEquals(5, boss!!.hp)
+        assertEquals(EnemyKind.SHADOW_BOSS.defaultWidth, boss.width)
+        assertEquals(EnemyKind.SHADOW_BOSS.defaultHeight, boss.height)
     }
 
     @Test

@@ -95,6 +95,19 @@ class P2pChatSyncManager(
         }.getOrNull()
     }
 
+    fun hasActiveIncomingTransfer(): Boolean = synchronized(incomingFilesLock) {
+        incomingFiles.isNotEmpty()
+    }
+
+    fun isTransferActiveForAnotherPeer(peerUserId: String): Boolean {
+        val norm = peerUserId.uppercase()
+        val cur = currentPeerId ?: return false
+        if (cur == norm) return false
+        val hasIncoming = synchronized(incomingFilesLock) { incomingFiles.isNotEmpty() }
+        val hasOutgoing = synchronized(flushLock) { flushingPeers.isNotEmpty() }
+        return hasIncoming || hasOutgoing
+    }
+
     @Synchronized
     fun connectForPeer(
         authToken: String,
@@ -148,10 +161,12 @@ class P2pChatSyncManager(
                         newState == PeerConnection.PeerConnectionState.FAILED ||
                         newState == PeerConnection.PeerConnectionState.CLOSED
                     ) {
-                        if (_connectedPeerId.value == peer) {
+                        val wasConnected = _connectedPeerId.value == peer
+                        if (wasConnected) {
                             _connectedPeerId.value = null
                         }
-                        if (newState == PeerConnection.PeerConnectionState.FAILED ||
+                        if (wasConnected ||
+                            newState == PeerConnection.PeerConnectionState.FAILED ||
                             newState == PeerConnection.PeerConnectionState.CLOSED
                         ) {
                             connectStartedAtMs = 0L
@@ -207,8 +222,13 @@ class P2pChatSyncManager(
                         flushPendingOutgoing(peerId)
                     }
                     DataChannel.State.CLOSED, DataChannel.State.CLOSING -> {
-                        if (_connectedPeerId.value == peerId) {
+                        val wasConnected = _connectedPeerId.value == peerId
+                        if (wasConnected) {
                             _connectedPeerId.value = null
+                        }
+                        if (wasConnected && dc.state() == DataChannel.State.CLOSED) {
+                            connectStartedAtMs = 0L
+                            onSyncAttemptEnded(peerId)
                         }
                     }
                     else -> Unit

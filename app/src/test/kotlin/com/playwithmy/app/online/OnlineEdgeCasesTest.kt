@@ -1,6 +1,7 @@
 package com.playwithmy.app.online
 
 import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import android.os.Looper
 import android.util.Base64
@@ -8,6 +9,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.playwithmy.app.ui.PlayWithMyGame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -479,5 +484,209 @@ class OnlineEdgeCasesTest {
                 .put("sentIds", JSONArray(listOf("cb-dup-1")))
         )
         assertEquals(Triple("SYNCCHECK", 100L, true), syncEvents.last())
+    }
+
+    @Test
+    fun appBackgroundedAndForegroundedHandoffViewModelAndActiveChatState() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = OnlineViewModel(app)
+        try {
+            vm.openChat("peer_bg")
+            assertTrue(BackgroundSyncCoordinator.isViewModelActive())
+            assertEquals("PEER_BG", BackgroundSyncCoordinator.getActiveChatPeerId())
+
+            // ON_STOP: hand off to background sync and stop suppressing chat notifications
+            vm.onAppBackgrounded()
+            assertFalse(BackgroundSyncCoordinator.isViewModelActive())
+            assertNull(BackgroundSyncCoordinator.getActiveChatPeerId())
+
+            // ON_START: restore ViewModel ownership and active chat peer
+            vm.onAppForegrounded()
+            assertTrue(BackgroundSyncCoordinator.isViewModelActive())
+            assertEquals("PEER_BG", BackgroundSyncCoordinator.getActiveChatPeerId())
+        } finally {
+            vm.closeChat()
+        }
+    }
+
+    @Test
+    fun onPendingQueueChangedDoesNotColdStartStoppedServiceWhenQueueEmpty() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = LocalOnlineDb.getInstance(app)
+        db.deleteAllPendingOutgoing()
+        OnlineSyncForegroundService.isRunning = false
+        shadowOf(app).clearStartedServices()
+
+        BackgroundSyncCoordinator.onPendingQueueChanged(app)
+        assertNull(
+            "Must not cold-start OnlineSyncForegroundService when pending queue is empty",
+            shadowOf(app).nextStartedService
+        )
+    }
+
+    @Test
+    fun halfOpenDisconnectNotifiesServerWhenPendingOutgoingRemains() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = LocalOnlineDb.getInstance(app)
+        db.deletePendingOutgoingForPeer("PEER_HALF")
+
+        var notifiedPath: String? = null
+        var notifiedBody: String? = null
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/chat/notify") {
+                    notifiedPath = request.path
+                    notifiedBody = request.body.readUtf8()
+                    return MockResponse().setResponseCode(200)
+                        .setBody("""{"status":"flagged","pending_count":1,"latest_seq":999,"acked_seq":0}""")
+                }
+                return MockResponse().setResponseCode(200).setBody("""{"status":"ok"}""")
+            }
+        }
+        server.start()
+        val prevFactory = BackgroundSyncCoordinator.apiFactory
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val repo = OnlineRepository(app)
+            repo.saveProfile(
+                OnlineProfile(
+                    userId = "MEHALF",
+                    displayName = "Tester",
+                    authToken = "tok-half",
+                    status = "APPROVED"
+                )
+            )
+            val vm = OnlineViewModel(app)
+            // Point ViewModel's private api field to MockWebServer
+            val apiField = OnlineViewModel::class.java.getDeclaredField("api")
+            apiField.isAccessible = true
+            apiField.set(vm, PlayWithMyApi(baseUrl = baseUrl))
+
+            db.insertOrIgnoreMessage(
+                ChatMessageEntity(
+                    id = "half-open-msg-1",
+                    peerId = "PEER_HALF",
+                    direction = ChatDirection.OUT,
+                    type = ChatMessageType.TEXT,
+                    text = "Czy dotarło?",
+                    timestamp = 999L,
+                    status = ChatDeliveryStatus.PENDING,
+                    isRead = true,
+                    seq = 999L
+                )
+            )
+
+            vm.handleSyncAttemptEnded("PEER_HALF")
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (notifiedPath == null && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(25L)
+            }
+            assertEquals("/api/chat/notify", notifiedPath)
+            assertTrue(notifiedBody?.contains("PEER_HALF") == true)
+            assertTrue(notifiedBody?.contains("999") == true)
+        } finally {
+            BackgroundSyncCoordinator.apiFactory = prevFactory
+            db.deletePendingOutgoingForPeer("PEER_HALF")
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun activeIncomingTransferBlocksOtherPeerSyncRequestAndQueuesIt() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = OnlineRepository(app)
+        repo.saveProfile(
+            OnlineProfile(
+                userId = "MEQUEUE",
+                displayName = "Tester",
+                authToken = "tok-q",
+                status = "APPROVED"
+            )
+        )
+        val vm = OnlineViewModel(app)
+        // Wait for profileFlow emission
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (vm.profile.value.userId != "MEQUEUE" && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            delay(20L)
+        }
+
+        // Simulate active incoming file transfer from PEER_A
+        val curPeerField = P2pChatSyncManager::class.java.getDeclaredField("currentPeerId")
+        curPeerField.isAccessible = true
+        curPeerField.set(vm.chatSyncManager, "PEER_A")
+
+        vm.chatSyncManager.handleIncomingPacket(
+            "PEER_A",
+            JSONObject()
+                .put("type", "chat_file_start")
+                .put("id", "in-progress-file-1")
+                .put("msgType", "IMAGE")
+                .put("fileName", "photo.jpg")
+                .put("fileSize", 1024L)
+                .put("ts", 500L)
+                .put("seq", 500L)
+        )
+
+        assertTrue(vm.chatSyncManager.hasActiveIncomingTransfer())
+        assertTrue(vm.chatSyncManager.isTransferActiveForAnotherPeer("PEER_B"))
+        assertFalse(vm.chatSyncManager.isTransferActiveForAnotherPeer("PEER_A"))
+
+        // Incoming chat_sync_request from PEER_B must NOT disconnect PEER_A; it must queue PEER_B
+        vm.handleUserSocketEvent(
+            JSONObject()
+                .put("type", "chat_sync_request")
+                .put("room_id", "chat:MEQUEUE:PEER_B")
+                .put("from_user_id", "PEER_B"),
+            token = "tok-q"
+        )
+
+        assertTrue(vm.chatSyncManager.hasActiveIncomingTransfer())
+        assertTrue(vm.getQueuedSyncPeersSnapshot().contains("PEER_B"))
+        vm.chatSyncManager.disconnect()
+    }
+
+    @Test
+    fun expiredIncomingInviteCancelsSystemNotification() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = shadowOf(nm)
+        nm.cancelAll()
+
+        val vm = OnlineViewModel(app)
+        val inviteId = "expiring-inv-1"
+        vm.handleUserSocketEvent(
+            JSONObject()
+                .put("type", "invite_received")
+                .put(
+                    "invite",
+                    JSONObject()
+                        .put("invite_id", inviteId)
+                        .put("from_user_id", "FR001")
+                        .put("from_display_name", "Kasia")
+                        .put("to_user_id", "ME001")
+                        .put("status", "PENDING")
+                        .put("remaining_seconds", 1)
+                ),
+            token = "tok"
+        )
+        assertEquals(1, vm.incomingInvites.value.size)
+        assertNotNull(
+            "Invite notification should be posted on invite_received",
+            shadowNm.getNotification(inviteId.hashCode())
+        )
+
+        // Advance Robolectric MainLooper clock so 1s expiry ticker fires and cancels the notification
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_500L))
+
+        assertTrue("Expired invite should be removed", vm.incomingInvites.value.isEmpty())
+        assertNull(
+            "Notification for expired invite must be cancelled",
+            shadowNm.getNotification(inviteId.hashCode())
+        )
     }
 }

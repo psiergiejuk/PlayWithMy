@@ -25,9 +25,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
 import org.json.JSONObject
 import java.util.Locale
@@ -97,11 +99,11 @@ object BackgroundSyncCoordinator {
         val pending = runCatching { LocalOnlineDb.getInstance(appCtx).getTotalPendingOutgoingCount() }.getOrDefault(0)
         if (pending > 0) {
             ensurePendingDeliveryService(appCtx)
-        } else {
+        } else if (OnlineSyncForegroundService.isRunning) {
             val serviceIntent = Intent(appCtx, OnlineSyncForegroundService::class.java).apply {
                 action = ACTION_REFRESH_MODE
             }
-            // Ask running service to refresh notification / stop itself if 1-min mode is off
+            // Ask already-running service to immediately refresh notification / stop itself if 1-min mode is off
             runCatching { appCtx.startService(serviceIntent) }
         }
     }
@@ -203,6 +205,7 @@ class OnlinePollWorker(
 class OnlineSyncForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var syncJob: Job? = null
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     private lateinit var repo: OnlineRepository
     private lateinit var localDb: LocalOnlineDb
@@ -218,11 +221,13 @@ class OnlineSyncForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         repo = OnlineRepository(applicationContext)
         localDb = LocalOnlineDb.getInstance(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isRunning = true
         InviteNotificationHelper.ensureChannel(this)
         val pendingCount = runCatching { localDb.getTotalPendingOutgoingCount() }.getOrDefault(0)
         val notification = buildNotification(pendingCount = pendingCount)
@@ -240,6 +245,7 @@ class OnlineSyncForegroundService : Service() {
         }.isSuccess
         if (!ok) {
             // Android 14/15+ can deny foreground dataSync start; fail gracefully instead of crashing the app
+            isRunning = false
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -248,6 +254,9 @@ class OnlineSyncForegroundService : Service() {
             syncJob = serviceScope.launch {
                 runSyncLoop()
             }
+        } else {
+            // Immediately wake up sleeping sync loop so finished notifications/services clear right away
+            wakeSignal.trySend(Unit)
         }
         return START_STICKY
     }
@@ -341,6 +350,7 @@ class OnlineSyncForegroundService : Service() {
                 val remaining = runCatching { localDb.getTotalPendingOutgoingCount() }.getOrDefault(0)
                 updateNotification(remaining)
                 if (remaining == 0) {
+                    waitForIncomingTransferGrace()
                     releaseBackgroundP2p()
                     if (!active1Min) {
                         stopSelf()
@@ -359,7 +369,20 @@ class OnlineSyncForegroundService : Service() {
             }
 
             val nextDelayMs = if (totalPending > 0) 15_000L else 60_000L
-            delay(nextDelayMs)
+            withTimeoutOrNull(nextDelayMs) {
+                wakeSignal.receive()
+            }
+        }
+    }
+
+    private suspend fun waitForIncomingTransferGrace() {
+        val mgr = bgChatSyncManager ?: return
+        // Give a brief grace window if peer is simultaneously sending messages/files over the open DataChannel
+        var waited = 0L
+        while (waited < 8_000L && serviceScope.isActive && !BackgroundSyncCoordinator.isViewModelActive()) {
+            if (!mgr.hasActiveIncomingTransfer() && waited >= 1_000L) break
+            delay(250L)
+            waited += 250L
         }
     }
 
@@ -471,8 +494,10 @@ class OnlineSyncForegroundService : Service() {
                     val remaining = runCatching { localDb.getTotalPendingOutgoingCount() }.getOrDefault(0)
                     updateNotification(remaining)
                     if (remaining == 0) {
+                        waitForIncomingTransferGrace()
+                        val stillZero = runCatching { localDb.getTotalPendingOutgoingCount() }.getOrDefault(0) == 0
                         val active1Min = runCatching { repo.getActiveBgSyncOnce() }.getOrDefault(false)
-                        if (!active1Min) {
+                        if (stillZero && !active1Min) {
                             releaseBackgroundP2p()
                             stopSelf()
                         }
@@ -544,12 +569,16 @@ class OnlineSyncForegroundService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
         syncJob?.cancel()
+        wakeSignal.close()
         releaseBackgroundP2p()
         serviceScope.cancel()
     }
 
     companion object {
         private const val NOTIFICATION_ID = 9001
+        @Volatile
+        internal var isRunning: Boolean = false
     }
 }

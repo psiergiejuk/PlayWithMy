@@ -804,7 +804,9 @@ private fun SharedP2pLobbySection(
     var pendingLaunch by remember { mutableStateOf<Pair<PlayWithMyGame, OnlinePlayMode>?>(null) }
 
     fun requestLaunch(game: PlayWithMyGame, mode: OnlinePlayMode) {
-        val needsDifficulty = game != PlayWithMyGame.DRAW && mode != OnlinePlayMode.VS_FRIEND
+        val needsDifficulty = game != PlayWithMyGame.DRAW &&
+            game != PlayWithMyGame.JUMP &&
+            mode != OnlinePlayMode.VS_FRIEND
         if (needsDifficulty) {
             pendingLaunch = game to mode
         } else {

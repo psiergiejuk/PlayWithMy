@@ -27,7 +27,11 @@ enum class LevelTheme {
     SKY,
     VALLEY,
     DEPTHS,
-    CASTLE
+    CASTLE,
+    FOREST,
+    ICE,
+    DESERT,
+    VOLCANO
 }
 
 enum class PowerForm { SMALL, BIG, FIRE }
@@ -64,7 +68,39 @@ enum class EnemyKind {
     SHROOMLING,
     SHELLBACK,
     HOPPER,
-    BOSS
+    BOSS,
+    SPIKY,
+    FLIER,
+    SHOOTER,
+    FROST_BOSS,
+    SHADOW_BOSS;
+
+    val isBoss: Boolean
+        get() = this == BOSS || this == FROST_BOSS || this == SHADOW_BOSS
+
+    val maxHp: Int
+        get() = when (this) {
+            BOSS -> 3
+            FROST_BOSS -> 4
+            SHADOW_BOSS -> 5
+            else -> 1
+        }
+
+    val defaultWidth: Float
+        get() = when (this) {
+            BOSS -> 1.55f
+            FROST_BOSS -> 1.65f
+            SHADOW_BOSS -> 1.80f
+            else -> 0.82f
+        }
+
+    val defaultHeight: Float
+        get() = when (this) {
+            BOSS -> 1.55f
+            FROST_BOSS -> 1.65f
+            SHADOW_BOSS -> 1.80f
+            else -> 0.82f
+        }
 }
 
 enum class ItemKind {
@@ -160,16 +196,18 @@ data class EnemyEntity(
     var y: Float,
     var vx: Float,
     var vy: Float = 0f,
-    var width: Float = if (kind == EnemyKind.BOSS) 1.55f else 0.82f,
-    var height: Float = if (kind == EnemyKind.BOSS) 1.55f else 0.82f,
-    var hp: Int = if (kind == EnemyKind.BOSS) 3 else 1,
+    var width: Float = kind.defaultWidth,
+    var height: Float = kind.defaultHeight,
+    var hp: Int = kind.maxHp,
     var inShell: Boolean = false,
     var shellMoving: Boolean = false,
     var squashTimer: Float = 0f,
     var alive: Boolean = true,
     var actionTimer: Float = 1.6f,
     var facingRight: Boolean = false,
-    var animTime: Float = 0f
+    var animTime: Float = 0f,
+    val homeX: Float = x,
+    val baseY: Float = y
 )
 
 data class ItemEntity(

@@ -7,8 +7,10 @@ import org.junit.jupiter.api.Test
 class LevelsTest {
 
     @Test
-    fun allSixLevelsHaveValidDimensionsSpawnsAndGoals() {
-        assertEquals(6, Levels.ALL.size)
+    fun allSixteenLevelsHaveValidDimensionsSpawnsAndGoals() {
+        assertEquals(16, Levels.ALL.size)
+        assertEquals((1..16).toList(), Levels.ALL.map { it.index })
+
         for (lvl in Levels.ALL) {
             assertEquals(Levels.HEIGHT, lvl.height, "Level ${lvl.code} must have ${Levels.HEIGHT} rows")
             assertTrue(lvl.width >= 60, "Level ${lvl.code} too narrow")
@@ -28,13 +30,35 @@ class LevelsTest {
                 }
             }
 
-            if (lvl.index == 6) {
-                assertTrue(flat.contains('X'), "Castle finale must have Boss 'X'")
-                assertTrue(flat.contains('A'), "Castle finale must have Axe 'A'")
-            } else {
-                assertTrue(flat.contains('|'), "Level ${lvl.code} must have Flagpole '|'")
+            when (lvl.index) {
+                6 -> {
+                    assertTrue(flat.contains('X'), "Ember Castle must have Spike King 'X'")
+                    assertTrue(flat.contains('A'), "Ember Castle must have Axe 'A'")
+                }
+                12 -> {
+                    assertTrue(flat.contains('Y'), "Frost Fortress must have Frost Titan 'Y'")
+                    assertTrue(flat.contains('A'), "Frost Fortress must have Axe 'A'")
+                }
+                16 -> {
+                    assertTrue(flat.contains('Z'), "Shadow Citadel must have Shadow Emperor 'Z'")
+                    assertTrue(flat.contains('A'), "Shadow Citadel must have Axe 'A'")
+                }
+                else -> {
+                    assertTrue(flat.contains('|'), "Level ${lvl.code} must have Flagpole '|'")
+                    assertTrue(flat.contains('F'), "Level ${lvl.code} must have Flag Top 'F'")
+                }
             }
         }
+    }
+
+    @Test
+    fun newLevelsFeatureNewEnemiesAndBosses() {
+        val newFlat = Levels.ALL.filter { it.index >= 7 }.joinToString("") { it.rows.joinToString("") }
+        assertTrue(newFlat.contains('s'), "New levels should contain Spiky 's'")
+        assertTrue(newFlat.contains('f'), "New levels should contain Flier 'f'")
+        assertTrue(newFlat.contains('r'), "New levels should contain Shooter 'r'")
+        assertTrue(newFlat.contains('Y'), "New levels should contain Frost Titan 'Y'")
+        assertTrue(newFlat.contains('Z'), "New levels should contain Shadow Emperor 'Z'")
     }
 
     @Test

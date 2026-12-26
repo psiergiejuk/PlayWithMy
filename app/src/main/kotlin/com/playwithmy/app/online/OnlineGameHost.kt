@@ -465,6 +465,7 @@ private fun OnlineChessGame(
     }
     var state by remember(activeGame) { mutableStateOf(controller.state) }
     var isAiThinking by remember { mutableStateOf(false) }
+    var aiJob by remember(activeGame) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var isHintThinking by remember { mutableStateOf(false) }
     var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
     val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
@@ -518,14 +519,18 @@ private fun OnlineChessGame(
             activeGame.isHost &&
             controller.isAiTurn()
         ) {
+            aiJob?.cancel()
             isAiThinking = true
-            scope.launch {
-                delay(280L)
-                val aiMove = withContext(Dispatchers.Default) { controller.playAiTurn() }
-                state = controller.state
-                isAiThinking = false
-                if (aiMove != null) {
-                    sendMove(aiMove)
+            aiJob = scope.launch {
+                try {
+                    delay(280L)
+                    val aiMove = withContext(Dispatchers.Default) { controller.playAiTurn() }
+                    state = controller.state
+                    if (aiMove != null) {
+                        sendMove(aiMove)
+                    }
+                } finally {
+                    isAiThinking = false
                 }
             }
         }
@@ -545,6 +550,9 @@ private fun OnlineChessGame(
                     triggerHostAiIfNeeded()
                 }
                 "chess_reset" -> {
+                    aiJob?.cancel()
+                    aiJob = null
+                    isAiThinking = false
                     controller.reset()
                     state = controller.state
                 }
@@ -620,6 +628,9 @@ private fun OnlineChessGame(
                 state = controller.state
             },
             onRestart = {
+                aiJob?.cancel()
+                aiJob = null
+                isAiThinking = false
                 controller.reset()
                 state = controller.state
                 onlineViewModel.sendP2pMessage(JSONObject().put("type", "chess_reset"))
@@ -661,6 +672,9 @@ private fun OnlineJumpGame(
                 "jump_snap" -> {
                     if (!isHost) {
                         engine.applySnapshot(msg.optString("s", ""))
+                        if (engine.status == com.jumponly.core.GameStatus.PLAYING) {
+                            recordedVictory = false
+                        }
                     }
                 }
                 "jump_tp" -> {
@@ -674,7 +688,11 @@ private fun OnlineJumpGame(
                 "jump_reset" -> {
                     if (isHost) {
                         recordedVictory = false
-                        engine.restartFromBeginning()
+                        if (engine.status == com.jumponly.core.GameStatus.VICTORY) {
+                            engine.restartFromBeginning()
+                        } else {
+                            engine.restartRun()
+                        }
                     }
                 }
             }

@@ -58,6 +58,9 @@ class JumpEngine(
     var coins: Int = initialCoins
         private set
 
+    var levelCoins: Int = 0
+        private set
+
     var lives: Int = initialLives
         private set
 
@@ -129,9 +132,29 @@ class JumpEngine(
                         id = nextEntityId++, kind = EnemyKind.HOPPER,
                         x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED * 0.7f
                     )
+                    's' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SPIKY,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED * 0.85f
+                    )
+                    'f' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.FLIER,
+                        x = c.toFloat(), y = r.toFloat(), vx = -ENEMY_SPEED * 1.05f
+                    )
+                    'r' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SHOOTER,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = 0f, actionTimer = 1.9f
+                    )
                     'X' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.BOSS,
-                        x = c.toFloat(), y = (r + 1) - 1.55f, vx = -2.2f, hp = 3
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.BOSS.defaultHeight, vx = -2.2f
+                    )
+                    'Y' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.FROST_BOSS,
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.FROST_BOSS.defaultHeight, vx = -2.5f
+                    )
+                    'Z' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SHADOW_BOSS,
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.SHADOW_BOSS.defaultHeight, vx = -2.8f
                     )
                 }
             }
@@ -177,6 +200,7 @@ class JumpEngine(
 
         timeLeft = level.timeLimitSec.toFloat()
         elapsedTime = 0f
+        levelCoins = 0
         bossDefeated = false
         axeTriggered = false
         bridgeCollapseTimer = 0f
@@ -613,7 +637,7 @@ class JumpEngine(
                             spawnParticles(c + 0.5f, r + 0.5f, 0xFFFACC15, 14)
                             score += 1000
                             spawnPopup(c + 0.5f, r - 0.4f, "+1000", 0xFFFACC15)
-                            enemies.filter { it.kind == EnemyKind.BOSS && it.alive }.forEach {
+                            enemies.filter { it.kind.isBoss && it.alive }.forEach {
                                 it.alive = false
                                 spawnParticles(it.x + it.width / 2f, it.y + it.height / 2f, 0xFFEF4444, 18)
                             }
@@ -653,19 +677,37 @@ class JumpEngine(
             }
 
             e.animTime += dt
-            e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
 
-            if (e.kind == EnemyKind.BOSS) {
-                updateBoss(e, dt)
-            } else {
-                if (e.kind == EnemyKind.HOPPER && abs(e.vy) < 0.05f && onSolidGround(e)) {
-                    e.actionTimer -= dt
-                    if (e.actionTimer <= 0f) {
-                        e.vy = -10.5f
-                        e.actionTimer = 1.4f
-                    }
+            when {
+                e.kind.isBoss -> {
+                    e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
+                    updateBoss(e, dt)
                 }
-                moveEnemyWithCollisions(e, dt)
+                e.kind == EnemyKind.FLIER -> {
+                    updateFlier(e, dt)
+                }
+                e.kind == EnemyKind.SHOOTER -> {
+                    e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
+                    updateShooter(e, dt)
+                }
+                else -> {
+                    e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
+                    if (e.kind == EnemyKind.HOPPER && abs(e.vy) < 0.05f && onSolidGround(e)) {
+                        e.actionTimer -= dt
+                        if (e.actionTimer <= 0f) {
+                            e.vy = -10.5f
+                            e.actionTimer = 1.4f
+                        }
+                    }
+                    if (e.kind == EnemyKind.SPIKY && onSolidGround(e)) {
+                        val aheadCol = floor(if (e.vx > 0f) e.x + e.width + 0.1f else e.x - 0.1f).toInt()
+                        val belowRow = floor(e.y + e.height + 0.15f).toInt()
+                        if (!tileAt(belowRow, aheadCol).solid) {
+                            e.vx = -e.vx
+                        }
+                    }
+                    moveEnemyWithCollisions(e, dt)
+                }
             }
 
             // Moving shell knocks out other enemies
@@ -673,7 +715,7 @@ class JumpEngine(
                 for (other in enemies) {
                     if (other.id == e.id || !other.alive || other.squashTimer > 0f) continue
                     if (overlaps(e.x, e.y, e.width, e.height, other.x, other.y, other.width, other.height)) {
-                        if (other.kind == EnemyKind.BOSS) {
+                        if (other.kind.isBoss) {
                             hitBoss(other)
                             e.vx = -e.vx
                         } else {
@@ -689,30 +731,34 @@ class JumpEngine(
                 if (!overlaps(p.x, p.y, p.width, p.height, e.x, e.y, e.width, e.height)) continue
 
                 if (p.starTimer > 0f) {
-                    if (e.kind == EnemyKind.BOSS) hitBoss(e) else defeatEnemy(e, bonus = 300)
+                    if (e.kind.isBoss) hitBoss(e) else defeatEnemy(e, bonus = 300)
                     continue
                 }
 
                 val isStomp = p.vy > 0f && (p.y + p.height - p.vy * dt) <= e.y + e.height * 0.55f
                 if (isStomp) {
-                    p.vy = -11.8f
-                    if (e.kind == EnemyKind.BOSS) {
-                        hitBoss(e)
-                    } else if (e.kind == EnemyKind.SHELLBACK && !e.inShell) {
-                        e.inShell = true
-                        e.shellMoving = false
-                        e.vx = 0f
-                        e.height = 0.62f
-                        e.y += 0.2f
-                        score += 100
-                        emitSound(SoundEvent.STOMP)
-                        spawnPopup(e.x + e.width / 2f, e.y, "+100", 0xFFFDE047)
-                    } else if (e.kind == EnemyKind.SHELLBACK && e.inShell && !e.shellMoving) {
-                        e.shellMoving = true
-                        e.vx = if (p.centerX < e.x + e.width / 2f) SHELL_SPEED else -SHELL_SPEED
-                        emitSound(SoundEvent.STOMP)
+                    if (e.kind == EnemyKind.SPIKY) {
+                        damagePlayer(p)
                     } else {
-                        defeatEnemy(e, bonus = 100)
+                        p.vy = -11.8f
+                        if (e.kind.isBoss) {
+                            hitBoss(e)
+                        } else if (e.kind == EnemyKind.SHELLBACK && !e.inShell) {
+                            e.inShell = true
+                            e.shellMoving = false
+                            e.vx = 0f
+                            e.height = 0.62f
+                            e.y += 0.2f
+                            score += 100
+                            emitSound(SoundEvent.STOMP)
+                            spawnPopup(e.x + e.width / 2f, e.y, "+100", 0xFFFDE047)
+                        } else if (e.kind == EnemyKind.SHELLBACK && e.inShell && !e.shellMoving) {
+                            e.shellMoving = true
+                            e.vx = if (p.centerX < e.x + e.width / 2f) SHELL_SPEED else -SHELL_SPEED
+                            emitSound(SoundEvent.STOMP)
+                        } else {
+                            defeatEnemy(e, bonus = 100)
+                        }
                     }
                 } else if (e.kind == EnemyKind.SHELLBACK && e.inShell && !e.shellMoving) {
                     e.shellMoving = true
@@ -725,11 +771,54 @@ class JumpEngine(
             }
 
             if (e.y > level.height + 2f) {
-                if (e.kind == EnemyKind.BOSS) {
+                if (e.kind.isBoss) {
                     bossDefeated = true
                     players.filter { it.alive }.forEach { it.reachedGoal = true }
                 }
                 e.alive = false
+            }
+        }
+    }
+
+    private fun updateFlier(e: EnemyEntity, dt: Float) {
+        e.x += e.vx * dt
+        if (e.x < e.homeX - 4.5f) {
+            e.x = e.homeX - 4.5f
+            e.vx = abs(e.vx)
+        } else if (e.x > e.homeX + 4.5f) {
+            e.x = e.homeX + 4.5f
+            e.vx = -abs(e.vx)
+        }
+        val midRow = floor(e.y + e.height * 0.5f).toInt()
+        val frontCol = floor(if (e.vx > 0f) e.x + e.width else e.x).toInt()
+        if (tileAt(midRow, frontCol).solid) {
+            e.vx = -e.vx
+        }
+        e.facingRight = e.vx > 0f
+        e.y = (e.baseY + kotlin.math.sin(e.animTime * 3.4f) * 0.95f).coerceIn(1.2f, level.height - 2.5f)
+    }
+
+    private fun updateShooter(e: EnemyEntity, dt: Float) {
+        moveEnemyWithCollisions(e, dt)
+        val target = players.filter { it.alive && !it.bubbled }
+            .minByOrNull { abs(it.centerX - (e.x + e.width / 2f)) }
+        if (target != null) {
+            e.facingRight = target.centerX > e.x + e.width / 2f
+            val dist = abs(target.centerX - (e.x + e.width / 2f))
+            e.actionTimer -= dt
+            if (e.actionTimer <= 0f && dist < 14f) {
+                e.actionTimer = 2.6f
+                val dir = if (e.facingRight) 1f else -1f
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = if (dir > 0f) e.x + e.width else e.x - 0.45f,
+                    y = e.y + e.height * 0.35f,
+                    vx = dir * 6.0f,
+                    vy = 0f,
+                    life = 3.2f
+                )
+                emitSound(SoundEvent.FIREBALL)
             }
         }
     }
@@ -739,20 +828,56 @@ class JumpEngine(
         moveEnemyWithCollisions(boss, dt)
         boss.actionTimer -= dt
         if (boss.actionTimer <= 0f) {
-            boss.actionTimer = 2.1f
+            val enraged = boss.kind == EnemyKind.SHADOW_BOSS && boss.hp <= 2
+            boss.actionTimer = when (boss.kind) {
+                EnemyKind.FROST_BOSS -> 1.85f
+                EnemyKind.SHADOW_BOSS -> if (enraged) 1.35f else 1.75f
+                else -> 2.1f
+            }
             if (onSolidGround(boss)) {
-                boss.vy = -10.0f
+                boss.vy = when (boss.kind) {
+                    EnemyKind.FROST_BOSS -> -11.2f
+                    EnemyKind.SHADOW_BOSS -> -12.0f
+                    else -> -10.0f
+                }
             }
             val dir = if (boss.facingRight) 1f else -1f
+            val spawnX = if (dir > 0f) boss.x + boss.width else boss.x - 0.5f
+            val speed = when (boss.kind) {
+                EnemyKind.FROST_BOSS -> 7.4f
+                EnemyKind.SHADOW_BOSS -> if (enraged) 8.4f else 7.6f
+                else -> 6.8f
+            }
             fireballs += FireballEntity(
                 id = nextEntityId++,
                 fromBoss = true,
-                x = if (dir > 0f) boss.x + boss.width else boss.x - 0.5f,
-                y = boss.y + boss.height * 0.45f,
-                vx = dir * 6.8f,
+                x = spawnX,
+                y = boss.y + boss.height * 0.48f,
+                vx = dir * speed,
                 vy = 0f,
                 life = 4.0f
             )
+            if (boss.kind == EnemyKind.FROST_BOSS) {
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = spawnX,
+                    y = boss.y + boss.height * 0.15f,
+                    vx = dir * (speed * 0.92f),
+                    vy = 0f,
+                    life = 3.8f
+                )
+            } else if (boss.kind == EnemyKind.SHADOW_BOSS) {
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = spawnX,
+                    y = boss.y + boss.height * 0.25f,
+                    vx = dir * (speed * 0.85f),
+                    vy = -4.2f,
+                    life = 4.0f
+                )
+            }
             emitSound(SoundEvent.FIREBALL)
         }
     }
@@ -899,6 +1024,7 @@ class JumpEngine(
 
     private fun addCoin(x: Float, y: Float) {
         coins += 1
+        levelCoins += 1
         score += 100
         emitSound(SoundEvent.COIN)
         spawnPopup(x, y, "+100", 0xFFFDE047)
@@ -938,14 +1064,18 @@ class JumpEngine(
                 for (e in enemies) {
                     if (!e.alive || e.squashTimer > 0f) continue
                     if (overlaps(fb.x, fb.y, 0.35f, 0.35f, e.x, e.y, e.width, e.height)) {
-                        if (e.kind == EnemyKind.BOSS) hitBoss(e) else defeatEnemy(e, bonus = 200)
+                        if (e.kind.isBoss) hitBoss(e) else defeatEnemy(e, bonus = 200)
                         hit = true
                         break
                     }
                 }
                 if (hit) it.remove()
             } else {
-                // Boss ember travels straight horizontally
+                // Boss / shooter ember (horizontal or gently arcing)
+                if (fb.vy != 0f) {
+                    fb.vy = (fb.vy + GRAVITY * 0.25f * dt).coerceAtMost(8f)
+                    fb.y += fb.vy * dt
+                }
                 for (p in players) {
                     if (!p.alive || p.bubbled) continue
                     if (overlaps(fb.x, fb.y, 0.5f, 0.5f, p.x, p.y, p.width, p.height)) {
@@ -1224,7 +1354,8 @@ class JumpEngine(
                     vx = f[4].toFloatOrNull() ?: 0f,
                     hp = f[5].toIntOrNull() ?: 1,
                     inShell = inShell,
-                    height = if (kind == EnemyKind.BOSS) 1.55f else if (inShell) 0.62f else 0.82f,
+                    width = kind.defaultWidth,
+                    height = if (inShell) 0.62f else kind.defaultHeight,
                     squashTimer = if (f[7] == "1") 0.15f else 0f,
                     facingRight = f[8] == "1"
                 )

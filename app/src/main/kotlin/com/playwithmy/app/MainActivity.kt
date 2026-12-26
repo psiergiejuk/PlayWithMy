@@ -184,7 +184,10 @@ private fun PlayWithMyApp(
     DisposableEffect(lifecycleOwner, onlineViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> onlineViewModel.p2pManager.pauseCameraForBackground()
+                Lifecycle.Event.ON_STOP -> {
+                    onlineViewModel.p2pManager.pauseCameraForBackground()
+                    onlineViewModel.onAppBackgrounded()
+                }
                 Lifecycle.Event.ON_START -> {
                     onlineViewModel.p2pManager.resumeCameraForForeground()
                     onlineViewModel.onAppForegrounded()

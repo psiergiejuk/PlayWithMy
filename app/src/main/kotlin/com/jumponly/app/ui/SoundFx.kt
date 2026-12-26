@@ -104,10 +104,13 @@ object SoundFx {
             .setBufferSizeInBytes(bufferSize)
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
-        track.write(pcm, 0, pcm.size)
-        track.play()
-        Thread.sleep((pcm.size * 1000L / SAMPLE_RATE) + 40L)
-        track.stop()
-        track.release()
+        try {
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep((pcm.size * 1000L / SAMPLE_RATE) + 40L)
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
     }
 }

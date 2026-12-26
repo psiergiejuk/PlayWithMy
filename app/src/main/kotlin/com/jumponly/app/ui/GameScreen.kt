@@ -125,6 +125,16 @@ fun GameScreen(
         onLocalInputState(currentInput)
     }
 
+    LaunchedEffect(engine.status) {
+        if (engine.status != GameStatus.PLAYING) {
+            leftHeld = false
+            rightHeld = false
+            jumpHeld = false
+            runHeld = false
+            fireHeld = false
+        }
+    }
+
     // Smooth fixed-timestep frame loop
     LaunchedEffect(engine, isGuestControlled) {
         var lastNs = 0L
@@ -168,7 +178,7 @@ fun GameScreen(
                     onLevelClearedState(
                         engine.level.index,
                         engine.score,
-                        engine.coins,
+                        engine.levelCoins,
                         engine.elapsedTime.toInt().coerceAtLeast(1)
                     )
                 } else if (engine.status == GameStatus.PLAYING && lastReportedClearLevel == engine.level.index) {
@@ -190,7 +200,7 @@ fun GameScreen(
     val tick = renderTick // read state so Compose redraws smoothly
     val localPlayer = engine.players.firstOrNull { it.id == localPlayerId } ?: engine.players.firstOrNull()
     val partnerPlayer = engine.players.firstOrNull { it.id != localPlayerId }
-    val boss = engine.enemies.firstOrNull { it.kind == EnemyKind.BOSS && it.alive }
+    val boss = engine.enemies.firstOrNull { it.kind.isBoss && it.alive }
 
     Box(
         modifier = Modifier
@@ -292,8 +302,23 @@ fun GameScreen(
             }
         }
 
-        // Boss HP Bar in Castle finale
+        // Boss HP Bar in Boss arenas
         if (boss != null && engine.status == GameStatus.PLAYING) {
+            val bossLabel = when (boss.kind) {
+                EnemyKind.FROST_BOSS -> strings.frostBossHp
+                EnemyKind.SHADOW_BOSS -> strings.shadowBossHp
+                else -> strings.bossHp
+            }
+            val bossBarColor = when (boss.kind) {
+                EnemyKind.FROST_BOSS -> Color(0xFF38BDF8)
+                EnemyKind.SHADOW_BOSS -> Color(0xFFA855F7)
+                else -> Color(0xFFEF4444)
+            }
+            val bossLabelColor = when (boss.kind) {
+                EnemyKind.FROST_BOSS -> Color(0xFFBAE6FD)
+                EnemyKind.SHADOW_BOSS -> Color(0xFFE9D5FF)
+                else -> Color(0xFFFCA5A5)
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color.Black.copy(alpha = 0.65f),
@@ -307,19 +332,19 @@ fun GameScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = strings.bossHp,
-                        color = Color(0xFFFCA5A5),
+                        text = bossLabel,
+                        color = bossLabelColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    repeat(3) { i ->
+                    repeat(boss.kind.maxHp) { i ->
                         Box(
                             modifier = Modifier
                                 .size(width = 22.dp, height = 10.dp)
                                 .padding(end = 3.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (i < boss.hp) Color(0xFFEF4444) else Color(0xFF334155))
+                                .background(if (i < boss.hp) bossBarColor else Color(0xFF334155))
                         )
                     }
                 }
@@ -688,12 +713,22 @@ private fun DrawScope.drawBackgroundTheme(theme: LevelTheme, camLeft: Float, tim
         LevelTheme.VALLEY -> Color(0xFF7C2D12) to Color(0xFFFDBA74)
         LevelTheme.DEPTHS -> Color(0xFF18181B) to Color(0xFF450A0A)
         LevelTheme.CASTLE -> Color(0xFF111827) to Color(0xFF7F1D1D)
+        LevelTheme.FOREST -> Color(0xFF064E3B) to Color(0xFF6EE7B7)
+        LevelTheme.ICE -> Color(0xFF0369A1) to Color(0xFFE0F2FE)
+        LevelTheme.DESERT -> Color(0xFFB45309) to Color(0xFFFEF08A)
+        LevelTheme.VOLCANO -> Color(0xFF1E1B4B) to Color(0xFF991B1B)
     }
     drawRect(brush = Brush.verticalGradient(listOf(top, bottom)), size = size)
 
-    if (theme == LevelTheme.MEADOW || theme == LevelTheme.SKY || theme == LevelTheme.VALLEY) {
+    if (theme == LevelTheme.MEADOW || theme == LevelTheme.SKY || theme == LevelTheme.VALLEY ||
+        theme == LevelTheme.FOREST || theme == LevelTheme.ICE || theme == LevelTheme.DESERT
+    ) {
         // Parallax clouds
-        val cloudAlpha = if (theme == LevelTheme.VALLEY) 0.5f else 0.85f
+        val cloudAlpha = when (theme) {
+            LevelTheme.VALLEY, LevelTheme.DESERT -> 0.55f
+            LevelTheme.FOREST -> 0.40f
+            else -> 0.85f
+        }
         for (i in 0..8) {
             val cx = ((i * 290f - camLeft * 18f) % (size.width + 320f) + (size.width + 320f)) % (size.width + 320f) - 120f
             val cy = size.height * (0.14f + (i % 3) * 0.09f)
@@ -701,10 +736,15 @@ private fun DrawScope.drawBackgroundTheme(theme: LevelTheme, camLeft: Float, tim
             drawCircle(Color.White.copy(alpha = cloudAlpha), radius = 34f, center = Offset(cx + 28f, cy - 8f))
             drawCircle(Color.White.copy(alpha = cloudAlpha), radius = 24f, center = Offset(cx + 58f, cy))
         }
-        // Parallax rolling hills
-        val hillColor = if (theme == LevelTheme.VALLEY) Color(0xFFB45309).copy(alpha = 0.45f)
-        else if (theme == LevelTheme.SKY) Color.White.copy(alpha = 0.45f)
-        else Color(0xFF16A34A).copy(alpha = 0.55f)
+        // Parallax rolling hills / dunes / glaciers
+        val hillColor = when (theme) {
+            LevelTheme.VALLEY -> Color(0xFFB45309).copy(alpha = 0.45f)
+            LevelTheme.SKY -> Color.White.copy(alpha = 0.45f)
+            LevelTheme.FOREST -> Color(0xFF047857).copy(alpha = 0.55f)
+            LevelTheme.ICE -> Color(0xFF7DD3FC).copy(alpha = 0.50f)
+            LevelTheme.DESERT -> Color(0xFFD97706).copy(alpha = 0.48f)
+            else -> Color(0xFF16A34A).copy(alpha = 0.55f)
+        }
         for (i in 0..6) {
             val hx = ((i * 360f - camLeft * 28f) % (size.width + 420f) + (size.width + 420f)) % (size.width + 420f) - 180f
             drawOval(
@@ -714,9 +754,10 @@ private fun DrawScope.drawBackgroundTheme(theme: LevelTheme, camLeft: Float, tim
             )
         }
     } else {
-        // Cave crystals / castle glowing torches
+        // Cave crystals / castle & volcano glowing torches
         val accent = when (theme) {
             LevelTheme.CAVE -> Color(0xFF38BDF8)
+            LevelTheme.VOLCANO -> Color(0xFFC084FC)
             else -> Color(0xFFF97316)
         }
         val flicker = 0.85f + sin(time * 8f) * 0.15f
@@ -747,8 +788,22 @@ private fun DrawScope.drawTile(
 ) {
     when (tile) {
         TileType.GROUND -> {
-            val body = if (theme == LevelTheme.VALLEY) Color(0xFF9A3412) else Color(0xFF92400E)
-            val grass = if (theme == LevelTheme.VALLEY) Color(0xFFEAB308) else Color(0xFF22C55E)
+            val body = when (theme) {
+                LevelTheme.VALLEY -> Color(0xFF9A3412)
+                LevelTheme.FOREST -> Color(0xFF57534E)
+                LevelTheme.ICE -> Color(0xFF38BDF8)
+                LevelTheme.DESERT -> Color(0xFFD97706)
+                LevelTheme.VOLCANO -> Color(0xFF27272A)
+                else -> Color(0xFF92400E)
+            }
+            val grass = when (theme) {
+                LevelTheme.VALLEY -> Color(0xFFEAB308)
+                LevelTheme.FOREST -> Color(0xFF10B981)
+                LevelTheme.ICE -> Color(0xFFF8FAFC)
+                LevelTheme.DESERT -> Color(0xFFFDE047)
+                LevelTheme.VOLCANO -> Color(0xFFEF4444)
+                else -> Color(0xFF22C55E)
+            }
             drawRect(color = body, topLeft = Offset(x, y), size = Size(s + 0.5f, s + 0.5f))
             drawRect(color = grass, topLeft = Offset(x, y), size = Size(s + 0.5f, s * 0.24f))
             drawRect(color = Color(0xFF451A03).copy(alpha = 0.35f), topLeft = Offset(x, y + s * 0.55f), size = Size(s, 2f))
@@ -814,7 +869,13 @@ private fun DrawScope.drawTile(
             )
         }
         TileType.CASTLE_BLOCK -> {
-            val stone = if (theme == LevelTheme.CAVE) Color(0xFF334155) else Color(0xFF475569)
+            val stone = when (theme) {
+                LevelTheme.CAVE -> Color(0xFF334155)
+                LevelTheme.ICE -> Color(0xFF0284C7)
+                LevelTheme.DESERT -> Color(0xFFB45309)
+                LevelTheme.VOLCANO -> Color(0xFF312E81)
+                else -> Color(0xFF475569)
+            }
             drawRect(color = stone, topLeft = Offset(x, y), size = Size(s + 0.5f, s + 0.5f))
             drawRect(color = Color(0xFF1E293B), topLeft = Offset(x, y), size = Size(s, s), style = Stroke(width = 1.5f))
         }
@@ -931,20 +992,82 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
             drawCircle(Color.Black, radius = w * 0.06f, center = Offset(x + w * 0.32f, ey + h * 0.32f))
             drawCircle(Color.Black, radius = w * 0.06f, center = Offset(x + w * 0.68f, ey + h * 0.32f))
         }
-        EnemyKind.BOSS -> {
-            // Original Spike King (Smokogrot)
-            val pulse = sin(time * 6f) * 2f
-            drawRoundRect(color = Color(0xFF15803D), topLeft = Offset(x, ey + h * 0.12f), size = Size(w, h * 0.88f), cornerRadius = CornerRadius(14f, 14f))
-            drawRoundRect(color = Color(0xFFFACC15), topLeft = Offset(x + w * 0.1f, ey + h * 0.35f), size = Size(w * 0.8f, h * 0.45f), cornerRadius = CornerRadius(10f, 10f))
-            // Spikes on back
-            val spike = Path().apply {
-                moveTo(x + w * 0.2f, ey + h * 0.14f)
-                lineTo(x + w * 0.35f, ey - 8f + pulse)
-                lineTo(x + w * 0.5f, ey + h * 0.14f)
-                lineTo(x + w * 0.65f, ey - 8f - pulse)
-                lineTo(x + w * 0.8f, ey + h * 0.14f)
+        EnemyKind.SPIKY -> {
+            // Armored red-purple spiky beetle (cannot be stomped!)
+            drawOval(color = Color(0xFFB91C1C), topLeft = Offset(x, ey + h * 0.26f), size = Size(w, h * 0.72f))
+            val spikes = Path().apply {
+                moveTo(x + w * 0.12f, ey + h * 0.34f)
+                lineTo(x + w * 0.26f, ey)
+                lineTo(x + w * 0.40f, ey + h * 0.30f)
+                lineTo(x + w * 0.52f, ey - h * 0.04f)
+                lineTo(x + w * 0.64f, ey + h * 0.30f)
+                lineTo(x + w * 0.78f, ey)
+                lineTo(x + w * 0.90f, ey + h * 0.34f)
             }
-            drawPath(spike, Color(0xFFF8FAFC))
+            drawPath(spikes, Color(0xFFF8FAFC))
+            val eyeX = if (e.facingRight) x + w * 0.72f else x + w * 0.28f
+            drawCircle(Color(0xFFFEF08A), radius = w * 0.10f, center = Offset(eyeX, ey + h * 0.62f))
+            drawCircle(Color.Black, radius = w * 0.05f, center = Offset(eyeX, ey + h * 0.62f))
+        }
+        EnemyKind.FLIER -> {
+            // Winged sky bat / beetle with flapping wings
+            val flap = sin(time * 16f + e.id) * h * 0.26f
+            val leftWing = Path().apply {
+                moveTo(x + w * 0.35f, ey + h * 0.45f)
+                lineTo(x - w * 0.25f, ey + h * 0.18f + flap)
+                lineTo(x + w * 0.12f, ey + h * 0.62f)
+                close()
+            }
+            val rightWing = Path().apply {
+                moveTo(x + w * 0.65f, ey + h * 0.45f)
+                lineTo(x + w * 1.25f, ey + h * 0.18f + flap)
+                lineTo(x + w * 0.88f, ey + h * 0.62f)
+                close()
+            }
+            drawPath(leftWing, Color(0xFFC084FC))
+            drawPath(rightWing, Color(0xFFC084FC))
+            drawOval(color = Color(0xFF7E22CE), topLeft = Offset(x + w * 0.12f, ey + h * 0.18f), size = Size(w * 0.76f, h * 0.66f))
+            drawCircle(Color.White, radius = w * 0.10f, center = Offset(x + w * 0.36f, ey + h * 0.44f))
+            drawCircle(Color.White, radius = w * 0.10f, center = Offset(x + w * 0.64f, ey + h * 0.44f))
+            drawCircle(Color.Black, radius = w * 0.05f, center = Offset(x + w * 0.36f, ey + h * 0.44f))
+            drawCircle(Color.Black, radius = w * 0.05f, center = Offset(x + w * 0.64f, ey + h * 0.44f))
+        }
+        EnemyKind.SHOOTER -> {
+            // Ember turret golem
+            drawRoundRect(color = Color(0xFF334155), topLeft = Offset(x + w * 0.08f, ey + h * 0.22f), size = Size(w * 0.84f, h * 0.78f), cornerRadius = CornerRadius(10f, 10f))
+            drawRoundRect(color = Color(0xFFF97316), topLeft = Offset(x + w * 0.2f, ey + h * 0.06f), size = Size(w * 0.6f, h * 0.24f), cornerRadius = CornerRadius(6f, 6f))
+            val nozzleX = if (e.facingRight) x + w * 0.78f else x - w * 0.08f
+            drawRoundRect(color = Color(0xFF0F172A), topLeft = Offset(nozzleX, ey + h * 0.38f), size = Size(w * 0.30f, h * 0.24f), cornerRadius = CornerRadius(4f, 4f))
+            drawCircle(Color(0xFFFDE047), radius = w * 0.11f, center = Offset(x + w * 0.5f, ey + h * 0.52f))
+        }
+        EnemyKind.BOSS, EnemyKind.FROST_BOSS, EnemyKind.SHADOW_BOSS -> {
+            val pulse = sin(time * 6f) * 2f
+            val shellColor = when (e.kind) {
+                EnemyKind.FROST_BOSS -> Color(0xFF0284C7)
+                EnemyKind.SHADOW_BOSS -> Color(0xFF4C1D95)
+                else -> Color(0xFF15803D)
+            }
+            val bellyColor = when (e.kind) {
+                EnemyKind.FROST_BOSS -> Color(0xFFBAE6FD)
+                EnemyKind.SHADOW_BOSS -> Color(0xFFF59E0B)
+                else -> Color(0xFFFACC15)
+            }
+            val spikeColor = when (e.kind) {
+                EnemyKind.FROST_BOSS -> Color(0xFFE0F2FE)
+                EnemyKind.SHADOW_BOSS -> Color(0xFFE9D5FF)
+                else -> Color(0xFFF8FAFC)
+            }
+            drawRoundRect(color = shellColor, topLeft = Offset(x, ey + h * 0.12f), size = Size(w, h * 0.88f), cornerRadius = CornerRadius(14f, 14f))
+            drawRoundRect(color = bellyColor, topLeft = Offset(x + w * 0.1f, ey + h * 0.35f), size = Size(w * 0.8f, h * 0.45f), cornerRadius = CornerRadius(10f, 10f))
+            // Spikes / crown on back
+            val spike = Path().apply {
+                moveTo(x + w * 0.16f, ey + h * 0.14f)
+                lineTo(x + w * 0.32f, ey - 10f + pulse)
+                lineTo(x + w * 0.48f, ey + h * 0.14f)
+                lineTo(x + w * 0.64f, ey - 10f - pulse)
+                lineTo(x + w * 0.84f, ey + h * 0.14f)
+            }
+            drawPath(spike, spikeColor)
             val eyeX = if (e.facingRight) x + w * 0.68f else x + w * 0.26f
             drawCircle(Color(0xFFEF4444), radius = w * 0.09f, center = Offset(eyeX, ey + h * 0.26f))
             drawCircle(Color(0xFFFEF08A), radius = w * 0.045f, center = Offset(eyeX, ey + h * 0.26f))

@@ -189,7 +189,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onAppBackgrounded() {
+        BackgroundSyncCoordinator.setViewModelActive(getApplication(), false)
+    }
+
     fun onAppForegrounded() {
+        BackgroundSyncCoordinator.setViewModelActive(getApplication(), true)
+        BackgroundSyncCoordinator.setActiveChatPeerId(_activeChatPeerId.value)
         if (!hasCompletedInitialForeground) {
             hasCompletedInitialForeground = true
             return
@@ -263,7 +269,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                                 enqueuePeerSyncs(toSync, fresh.authToken, fresh.userId)
                             }
                         runCatching { api.listIncomingInvites(fresh.authToken) }
-                            .onSuccess { _incomingInvites.value = it }
+                            .onSuccess { freshInvites ->
+                                val freshIds = freshInvites.map { it.inviteId }.toSet()
+                                _incomingInvites.value
+                                    .filter { it.inviteId !in freshIds }
+                                    .forEach { expired ->
+                                        InviteNotificationHelper.cancelInviteNotification(getApplication(), expired.inviteId)
+                                    }
+                                _incomingInvites.value = freshInvites
+                            }
                         _chatSummaries.value = withContext(Dispatchers.IO) { localDb.getChatSummaries() }
                     }
                 }
@@ -455,6 +469,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             val fresh = profile.value
             if (fresh.isRegistered && fresh.isApproved && userSocket == null) {
                 openUserSocketIfNeeded(fresh.authToken)
+                refreshAll()
             }
         }
     }
@@ -555,15 +570,19 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             }
             "chat_sync_request" -> {
                 val roomId = event.optString("room_id")
-                val fromId = event.optString("from_user_id")
+                val fromId = event.optString("from_user_id").uppercase()
                 val myId = profile.value.userId
                 if (roomId.isNotBlank() && fromId.isNotBlank() && myId.isNotBlank()) {
-                    chatSyncManager.connectForPeer(
-                        authToken = token,
-                        myUserId = myId,
-                        peerUserId = fromId,
-                        roomId = roomId
-                    )
+                    if (chatSyncManager.isTransferActiveForAnotherPeer(fromId)) {
+                        queuePeerForLaterSync(fromId)
+                    } else {
+                        chatSyncManager.connectForPeer(
+                            authToken = token,
+                            myUserId = myId,
+                            peerUserId = fromId,
+                            roomId = roomId
+                        )
+                    }
                 }
             }
         }
@@ -770,6 +789,19 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun queuePeerForLaterSync(peerId: String) {
+        val norm = peerId.uppercase()
+        synchronized(syncQueueLock) {
+            if (!pendingSyncQueue.contains(norm)) {
+                pendingSyncQueue.addLast(norm)
+            }
+        }
+    }
+
+    internal fun getQueuedSyncPeersSnapshot(): List<String> = synchronized(syncQueueLock) {
+        pendingSyncQueue.toList()
+    }
+
     private fun advancePeerSyncQueue(finishedPeerId: String) {
         val normFinished = finishedPeerId.uppercase()
         val nextPeer = synchronized(syncQueueLock) {
@@ -834,8 +866,27 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun handleSyncAttemptEnded(peerId: String) {
-        advancePeerSyncQueue(peerId)
+    internal fun handleSyncAttemptEnded(peerId: String) {
+        val norm = peerId.uppercase()
+        viewModelScope.launch(Dispatchers.IO) {
+            val remainingPending = runCatching { localDb.getPendingOutgoing(norm) }.getOrDefault(emptyList())
+            if (remainingPending.isNotEmpty()) {
+                val current = profile.value.takeIf { it.isRegistered } ?: repository.getProfileOnce()
+                if (current.isApproved) {
+                    val maxSeq = remainingPending.maxOf { if (it.seq > 0L) it.seq else it.timestamp }
+                    runCatching {
+                        api.notifyPendingChat(
+                            token = current.authToken,
+                            toUserId = norm,
+                            count = remainingPending.size,
+                            latestSeq = maxSeq.takeIf { it > 0L }
+                        )
+                    }
+                    BackgroundSyncCoordinator.ensurePendingDeliveryService(getApplication())
+                }
+            }
+            advancePeerSyncQueue(norm)
+        }
     }
 
     private suspend fun triggerP2pChatSync(token: String, myUserId: String, peerUserId: String) {
@@ -1063,9 +1114,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 delay(1_000L)
                 val current = _incomingInvites.value
                 if (current.isEmpty()) continue
-                val updated = current.mapNotNull { inv ->
+                val updated = mutableListOf<InviteDto>()
+                for (inv in current) {
                     val next = inv.remainingSeconds - 1
-                    if (next > 0) inv.copy(remainingSeconds = next) else null
+                    if (next > 0) {
+                        updated.add(inv.copy(remainingSeconds = next))
+                    } else {
+                        InviteNotificationHelper.cancelInviteNotification(getApplication(), inv.inviteId)
+                    }
                 }
                 if (updated != current) {
                     _incomingInvites.value = updated
