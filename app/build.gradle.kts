@@ -49,11 +49,10 @@ android {
                 )
                 signingConfigs.getByName("debug")
             } else {
-                throw GradleException(
-                    "Release APK signing is not configured. Provide ANDROID_KEYSTORE_FILE, " +
-                        "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD " +
-                        "(or PWM_ALLOW_DEBUG_RELEASE_SIGNING=1 for local builds only)."
-                )
+                // No keystore and no debug-signing opt-in: leave signing unset so test/debug
+                // builds still configure. The actual release assembler enforces the requirement
+                // at execution time (see assembleRelease doFirst below).
+                null
             }
             isMinifyEnabled = false
             isShrinkResources = false
@@ -128,6 +127,22 @@ tasks.withType<Test>().configureEach {
     extensions.configure<JacocoTaskExtension> {
         isIncludeNoLocationClasses = true
         excludes = listOf("jdk.internal.*")
+    }
+}
+
+// Enforce release signing only when actually assembling the release APK.
+// Configuration-time throws break `./gradlew test` and other non-release tasks.
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doFirst {
+        val ksPath = System.getenv("ANDROID_KEYSTORE_FILE")
+        val ksConfigured = !ksPath.isNullOrBlank() && file(ksPath).exists()
+        if (!ksConfigured && System.getenv("PWM_ALLOW_DEBUG_RELEASE_SIGNING") != "1") {
+            throw GradleException(
+                "Release APK signing is not configured. Provide ANDROID_KEYSTORE_FILE, " +
+                    "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD " +
+                    "(or PWM_ALLOW_DEBUG_RELEASE_SIGNING=1 for local builds only)."
+            )
+        }
     }
 }
 
