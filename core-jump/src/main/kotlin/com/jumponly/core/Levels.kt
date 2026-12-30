@@ -1,7 +1,7 @@
 package com.jumponly.core
 
 /**
- * 16 handcrafted original retro co-op levels across 5 worlds.
+ * 26 handcrafted original retro co-op levels across 8 worlds.
  *
  * Legend:
  *   '.' empty         '#' ground        'B' brick         '?' ?-coin block
@@ -9,11 +9,14 @@ package com.jumponly.core
  *   '[' PIPE_TL       ']' PIPE_TR       '{' PIPE_BL       '}' PIPE_BR
  *   'C' one-way cloud '2' 2P co-op ledge 'K' castle block '=' bridge        '~' lava
  *   '^' spikes        'S' spring pad    '|' flagpole      'F' flag top
- *   'A' boss axe      'P' P1 spawn      'Q' P2 spawn
- *   '1' trojstrzal     '3' laser         '4' karabin   (pickupy broni „jak w Contra")
+ *   'i' ice ground (slippery!)          'A' boss axe      'P' P1 spawn      'Q' P2 spawn
+ *   '1' trojstrzal     '3' laser         '4' karabin      'm' buster-karabin (MEGA)
+ *   'j' super-jump (buster-item)
  *   'g' Shroomling    't' Shellback     'h' Hopper        's' Spiky (un-stompable!)
- *   'f' Flier (wing)  'r' Shooter       'X' Spike King    'Y' Frost Titan
- *   'Z' Shadow Emperor (final boss)
+ *   'f' Flier (wing)  'r' Shooter       'l' Sliderr (ice sledder)
+ *   'a' Skyraid (flying island)
+ *   'X' Spike King    'Y' Frost Titan   'Z' Shadow Emperor
+ *   'G' Forest Golem  'V' Volcano King (final boss)
  */
 object Levels {
     const val HEIGHT = 14
@@ -44,7 +47,7 @@ object Levels {
                 "###################################..####..###########################~~~~####################################...###############"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 90, exitCol = 97, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 90, exitCol = 97, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -99,8 +102,8 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKKKKK..KKKKK............##############~~~~~~~~##############################KKKKKKKKKKKKKKKKKKKK..KKKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 69, exitCol = 81, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 85, exitCol = 45, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 69, exitCol = 81, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 85, exitCol = 45, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -156,7 +159,7 @@ object Levels {
                 "########...####..######..........#####################...################################..#####...#####..######################"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 44, exitCol = 80, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 44, exitCol = 80, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -208,8 +211,8 @@ object Levels {
                 "#################..#############################...####################################################...#####..###################"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 32, exitCol = 73, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 60, exitCol = 29, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 32, exitCol = 73, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 60, exitCol = 29, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -265,7 +268,7 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKK~~~~~~~~~KKKKKK~~KK####################~~~~############################KKKKKKKKK~~~~KKKKKKKKKKKKK~~~KKKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 78, exitCol = 85, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 78, exitCol = 85, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -320,8 +323,8 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKK~~~~KKKKKKK~~~~~K##############~~~~~~~~##############################KKKKKKKKKKKKKKKK~~~~~~~~~~~~~~~~~~~KKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 64, exitCol = 76, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 80, exitCol = 40, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 64, exitCol = 76, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 80, exitCol = 40, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -376,7 +379,7 @@ object Levels {
                 "#####################################...#######################...##################################...........###################...###############"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 53, exitCol = 89, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 53, exitCol = 89, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -433,8 +436,8 @@ object Levels {
                 "###########...######....#########..............######################...####################################...........########...######################"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 53, exitCol = 94, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 81, exitCol = 50, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 53, exitCol = 94, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 81, exitCol = 50, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -490,7 +493,7 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK..^^^..KKKKKKKKKK####################~~~~############################KKKKKKKKKKKKKK..KKKKKKKKKKKKKKKKKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 97, exitCol = 104, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 97, exitCol = 104, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -546,8 +549,8 @@ object Levels {
                 "###################################.........################~~~~~~~~###########################################################.........##################"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 74, exitCol = 86, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 90, exitCol = 50, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 74, exitCol = 86, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 90, exitCol = 50, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -604,7 +607,7 @@ object Levels {
                 "####################............##########################################...################################..........############..........###############"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 64, exitCol = 100, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 64, exitCol = 100, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -660,8 +663,8 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK######################...###########################KKKKKK.........KKKKKKKKKK~~~~~~~~~~~~~~~~~~~~KKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 53, exitCol = 94, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 81, exitCol = 50, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 53, exitCol = 94, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 81, exitCol = 50, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -716,7 +719,7 @@ object Levels {
                 "#######################################################........######################~~~~###################################################################"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 105, exitCol = 112, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 105, exitCol = 112, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -772,8 +775,8 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKK.......KKKKKKKKKKKKKKKKKKKKK##############~~~~~~~~##############################KKKKKKKKK...........KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 75, exitCol = 87, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 91, exitCol = 51, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 75, exitCol = 87, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 91, exitCol = 51, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -830,7 +833,7 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKK~~~~~~~~~~~~KKKKKKKKKKKK~~~~~~~~~KKKKK####################...#############################KKKKKKKKKKKKKK~~~~~~~KKKKKKKKKKKKKKKKKKKKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 67, exitCol = 103, kind = PipeKind.BONUS_FORWARD)
+                PipeSpec(entryCol = 67, exitCol = 103, kind = PipeKind.POSITIVE_FULL)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -886,8 +889,8 @@ object Levels {
                 "KKKKKKKKKKKKKKKKKKKKK~~~~~~~~~~~KKKKKKKKKKKKKKKKKK######################...###########################KKK~~~~~~~~~KKKKKKKKKKKKKK~~~~~~~~~~~~~~~~~~~~~~KKKKKKKKKKKKKK"
             ),
             pipes = listOf(
-                PipeSpec(entryCol = 56, exitCol = 97, kind = PipeKind.BONUS_FORWARD),
-                PipeSpec(entryCol = 84, exitCol = 53, kind = PipeKind.PENALTY_BACKWARD)
+                PipeSpec(entryCol = 56, exitCol = 97, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 84, exitCol = 53, kind = PipeKind.NEGATIVE_EMPTY)
             ),
             innerWorld = InnerWorldDef(
                 rows = listOf(
@@ -905,6 +908,534 @@ object Levels {
                     "...3o.o.o.o.o.o.o...{}......g....{}.....",
                     "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
                     "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK"
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            ),
+        // 17-1: Lodowe Wzgórza (ICE)
+        level(
+            index = 17,
+            code = "17-1",
+            namePl = "Lodowe Wzgórza",
+            nameEn = "Icy Hills",
+            theme = LevelTheme.ICE,
+            timeLimitSec = 240,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "...............................................................................................222..........................",
+                "..............................j.....................o..o..o.................................................................",
+                "..........?.M.?....................................o..o..o................................1........................F........",
+                "..................................................o..o..o..o.......................................................|........",
+                "................................................................................[]..................[].............|........",
+                "..P..Q..............g.............................l.......l.....................{}..................{}.............|........",
+                "########################################iiiiiiiiiiiiiiiiiiiiiiiiiiiiii######################################################",
+                "########################################iiiiiiiiiiiiiiiiiiiiiiiiiiiiii######################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 80, exitCol = 95, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 100, exitCol = 70, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...1o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 17-2: Kryształowe Lodowie (ICE)
+        level(
+            index = 18,
+            code = "17-2",
+            namePl = "Kryształowe Lodowie",
+            nameEn = "Crystal Icefield",
+            theme = LevelTheme.ICE,
+            timeLimitSec = 240,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                ".......................................................a....................................................................",
+                "...............................................................................................222..........................",
+                "........................................m...................j...............................................................",
+                "........?.*.?.........................................................................................................F.....",
+                "......................................................................................................................|.....",
+                "..............................o..o..o..o..o..o..o..o..o..o..o..o..o..o..o..o..o................[]........[]...........|.....",
+                "..P..Q..................................l.............................l........................{}........{}...........|.....",
+                "####################iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii##################################",
+                "####################iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii##################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 95, exitCol = 110, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 105, exitCol = 85, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...3o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 18-1: Zakątek Lasu (FOREST)
+        level(
+            index = 19,
+            code = "18-1",
+            namePl = "Zakątek Lasu",
+            nameEn = "Forest Corner",
+            theme = LevelTheme.FOREST,
+            timeLimitSec = 250,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "...............................................................................................222..........................",
+                "..............................j.............................................................................................",
+                "........?.M.?...............................................4.........................................................F.....",
+                "........................................o..o..o..o..o..o..o..o..o..o..........................................A.......|.....",
+                "......................................................................[].................................[]...........|.....",
+                "..P..Q..............g..............t..................................{}.............l...................{}...G.......|.....",
+                "################################################################################iiiiiiiiiiiiiiiiiiii########################",
+                "################################################################################iiiiiiiiiiiiiiiiiiii########################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 70, exitCol = 90, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 105, exitCol = 60, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...1o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 18-2: Głębiny Lasu (FOREST)
+        level(
+            index = 20,
+            code = "18-2",
+            namePl = "Głębiny Lasu",
+            nameEn = "Forest Depths",
+            theme = LevelTheme.FOREST,
+            timeLimitSec = 250,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "..................................................a.......................................a.................................",
+                "............................................................CCCCCjCCCCCC.......................222..........................",
+                "..............................CCCCCmCCCC....................................................................................",
+                "........?.U.?................................oooooooooo...............................................................F.....",
+                "......................................................................................................................|.....",
+                "...........................................................................[].................................[]......|.....",
+                "..P..Q..............h......................................................{}.......................s.........{}......|.....",
+                "############################################################################################################################",
+                "############################################################################################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 75, exitCol = 95, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 110, exitCol = 80, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...3o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 19-1: Ruiny Pustynne (DESERT)
+        level(
+            index = 21,
+            code = "19-1",
+            namePl = "Ruiny Pustynne",
+            nameEn = "Desert Ruins",
+            theme = LevelTheme.DESERT,
+            timeLimitSec = 250,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "..................................................a.........................................................................",
+                "...............................................................................................222..........................",
+                "..............................m.......................................j.....................................................",
+                "........?.*.?..........................................oooooooooo.....................................................F.....",
+                "......................................................................................................................|.....",
+                "................................................................................[]............................[]......|.....",
+                "..P..Q..............s...................t.......................................{}........g...................{}......|.....",
+                "#######################################################~~~~~~~~~~###########################################################",
+                "#######################################################~~~~~~~~~~###########################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 80, exitCol = 100, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 110, exitCol = 75, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...4o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 19-2: Podnoże Wulkanu (VOLCANO)
+        level(
+            index = 22,
+            code = "19-2",
+            namePl = "Podnoże Wulkanu",
+            nameEn = "Volcano Foothills",
+            theme = LevelTheme.VOLCANO,
+            timeLimitSec = 260,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "..................................................a............................................a............................",
+                "...............................................................................................222..........................",
+                "..............................j.............................................................................................",
+                "........?.M.?.....................................oooooooo......................m.....................................F.....",
+                "......................................................................................................................|.....",
+                "...........................................................................[].................................[]......|.....",
+                "..P..Q..............g............................................l.........{}............................r....{}......|.....",
+                "########################################~~~~~~~~############iiiiiiiiiiiiiii###############~~~~~~~~~~########################",
+                "############################################################iiiiiiiiiiiiiii#################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 75, exitCol = 95, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 110, exitCol = 65, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...1o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 20-1: Forteca Wulkanu (VOLCANO)
+        level(
+            index = 23,
+            code = "20-1",
+            namePl = "Forteca Wulkanu",
+            nameEn = "Volcano Fortress",
+            theme = LevelTheme.VOLCANO,
+            timeLimitSec = 260,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                ".......................................................a....................................................................",
+                "...............................................................................................222..........................",
+                "..............................m.......................................j.....................................................",
+                "........?.U.?......................ooooooooooooo......................................................................F.....",
+                "............................................................................................................A.........|.....",
+                "................................................................................[]............................[]......|.....",
+                "..P..Q..............t...................s.......................................{}.............g............G.{}......|.....",
+                "##################################################~~~~~~~~~~################################################################",
+                "##################################################~~~~~~~~~~################################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 80, exitCol = 100, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 110, exitCol = 70, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...3o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 20-2: Zamek Cieni (CASTLE)
+        level(
+            index = 24,
+            code = "20-2",
+            namePl = "Zamek Cieni",
+            nameEn = "Shadow Keep",
+            theme = LevelTheme.CASTLE,
+            timeLimitSec = 270,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "..................................................a.......................................f.................................",
+                "...............................................................................................222..........................",
+                "..............................j.............................................................................................",
+                "........?.*.?...........................o.o.o.o.o.o.o.o.o.o...........m...............................................F.....",
+                "......................................................................................................................|.....",
+                "................................................................................[]............................[]......|.....",
+                "..P..Q..............s........................t..................................{}.............r............Z.{}......|.....",
+                "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 80, exitCol = 100, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 110, exitCol = 70, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...4o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 21-1: Szczyt Niebieskiego (SKY)
+        level(
+            index = 25,
+            code = "21-1",
+            namePl = "Szczyt Niebieskiego",
+            nameEn = "Sky Peak",
+            theme = LevelTheme.SKY,
+            timeLimitSec = 270,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                ".......................................................a....................................................................",
+                ".............................................a........................a.....................................................",
+                "..........................oooooooooooo............CCCCCjCCCCCCCC............................................................",
+                ".........................CCCCCmCCCCCCC......................................oooooooooooooo.....222..........................",
+                "...........................................................................CCCCCCCCCCCCCCC..................................",
+                "........?.M.?.........................................................................................................F.....",
+                "......................................................................................................................|.....",
+                "...............................................................................................[]..................[].|.....",
+                "..P..Q..............g..........................................................................{}...h..............{}.|.....",
+                "############################################################################################################################",
+                "############################################################################################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 95, exitCol = 110, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 115, exitCol = 85, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...1o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                ),
+                spawnCol = 2,
+                pipes = listOf(
+                    PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
+                    PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
+                )
+            )
+        ),
+
+        // 21-2: Trona Wulkanu (VOLCANO)
+        level(
+            index = 26,
+            code = "21-2",
+            namePl = "Trona Wulkanu",
+            nameEn = "Volcano Throne",
+            theme = LevelTheme.VOLCANO,
+            timeLimitSec = 300,
+            rows = listOf(
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "............................................................................................................................",
+                "........................................a...................................................................................",
+                "...............................................................................................222..........................",
+                "..............................m.............................j...............................................................",
+                "........?.U.*.....................................o.o.o.o.o.o.o.o.o.o.................................................F.....",
+                "..............................................................................................................A.......|.....",
+                "...............................................................................................[]..................[].|.....",
+                "..P..Q..............s.............................t...................g........................{}...r.........V....{}.|.....",
+                "###################################~~~~~~~~~~###################################~~~~~~~~~~##################################",
+                "############################################################################################################################",
+            ),
+            pipes = listOf(
+                PipeSpec(entryCol = 95, exitCol = 110, kind = PipeKind.POSITIVE_FULL),
+                PipeSpec(entryCol = 115, exitCol = 80, kind = PipeKind.NEGATIVE_EMPTY)
+            ),
+            innerWorld = InnerWorldDef(
+                rows = listOf(
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    "........................................",
+                    "....o.o.o.o.o.o.o.......................",
+                    ".....CCCCCCCCCCCC...[]...........[].....",
+                    "...4o.o.o.o.o.o.o...{}......g....{}.....",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+                    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
                 ),
                 spawnCol = 2,
                 pipes = listOf(
@@ -949,6 +1480,7 @@ object Levels {
     fun charToTile(ch: Char): TileType = when (ch) {
         '#' -> TileType.GROUND
         'B' -> TileType.BRICK
+        'i' -> TileType.ICE
         '?' -> TileType.QUESTION_COIN
         'M' -> TileType.QUESTION_POWER
         '*' -> TileType.QUESTION_STAR

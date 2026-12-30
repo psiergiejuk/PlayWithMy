@@ -809,7 +809,10 @@ private fun OnlineJumpGame(
                     if (now - snapClock[0] >= JUMP_SNAPSHOT_INTERVAL_MS) {
                         snapClock[0] = now
                         snapSeq[0] += 1
-                        onlineViewModel.sendP2pGameMessage(
+                        // Snapshoty to rdzeń synchronizacji: muszą trafić do gościa bez strat
+                        // pakietów. Kanał rozgrywki (maxRetransmits=0) traci pakiety i powoduje
+                        // „rwianie" obrazu gościa — dlatego wysyłamy przez zaufany kanał.
+                        onlineViewModel.sendP2pMessage(
                             JSONObject()
                                 .put("type", "jump_snap")
                                 .put("q", snapSeq[0])

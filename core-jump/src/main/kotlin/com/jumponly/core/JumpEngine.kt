@@ -171,6 +171,8 @@ class JumpEngine(
                     '1' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_SPREAD, c + 0.1f, r + 0.1f)
                     '3' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_LASER, c + 0.1f, r + 0.1f)
                     '4' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_RAPID, c + 0.1f, r + 0.1f)
+                    'm' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_MEGA, c + 0.1f, r + 0.1f)
+                    'j' -> items += ItemEntity(nextEntityId++, ItemKind.SUPER_JUMP, c + 0.1f, r + 0.1f)
                     'g' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.SHROOMLING,
                         x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED
@@ -195,6 +197,14 @@ class JumpEngine(
                         id = nextEntityId++, kind = EnemyKind.SHOOTER,
                         x = c.toFloat(), y = (r + 1) - 0.82f, vx = 0f, actionTimer = 1.9f
                     )
+                    'l' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SLIDERR,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED * 1.6f
+                    )
+                    'a' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SKYRAID,
+                        x = c.toFloat(), y = r.toFloat(), vx = -ENEMY_SPEED * 1.1f
+                    )
                     'X' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.BOSS,
                         x = c.toFloat(), y = (r + 1) - EnemyKind.BOSS.defaultHeight, vx = -2.2f
@@ -206,6 +216,14 @@ class JumpEngine(
                     'Z' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.SHADOW_BOSS,
                         x = c.toFloat(), y = (r + 1) - EnemyKind.SHADOW_BOSS.defaultHeight, vx = -2.8f
+                    )
+                    'G' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.FOREST_GOLEM,
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.FOREST_GOLEM.defaultHeight, vx = -1.8f
+                    )
+                    'V' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.VOLCANO_KING,
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.VOLCANO_KING.defaultHeight, vx = -2.0f
                     )
                 }
             }
@@ -437,6 +455,8 @@ class JumpEngine(
         if (p.starTimer > 0f) p.starTimer = (p.starTimer - dt).coerceAtLeast(0f)
         if (p.fireCooldown > 0f) p.fireCooldown = (p.fireCooldown - dt).coerceAtLeast(0f)
         if (p.dropThroughTimer > 0f) p.dropThroughTimer = (p.dropThroughTimer - dt).coerceAtLeast(0f)
+        if (p.superJumpTimer > 0f) p.superJumpTimer = (p.superJumpTimer - dt).coerceAtLeast(0f)
+        if (p.slideTimer > 0f) p.slideTimer = (p.slideTimer - dt).coerceAtLeast(0f)
 
         // Co-op rescue bubble floats gently toward partner
         if (p.bubbled) {
@@ -464,7 +484,16 @@ class JumpEngine(
         p.prevFirePressed = input.firePressed
 
         // Horizontal movement
-        val maxSpeed = if (input.runHeld) RUN_SPEED else WALK_SPEED
+        val onIce = p.onGround && standsOnIcyTile(p)
+        // Przejście poślizgu: opuszczając lód, gracz jeszcze krótko jezi ogonem.
+        if (p.wasOnIce && !onIce && abs(p.vx) > 2f) {
+            p.slideTimer = 0.35f
+        }
+        p.wasOnIce = onIce
+        val maxSpeed = when {
+            onIce -> ICE_SLIDE_SPEED
+            else -> if (input.runHeld) RUN_SPEED else WALK_SPEED
+        }
         val moveDir = (if (input.right) 1f else 0f) - (if (input.left) 1f else 0f)
         if (moveDir != 0f) {
             p.facingRight = moveDir > 0f
@@ -474,7 +503,13 @@ class JumpEngine(
                 p.vx = if (p.vx > 0f) maxSpeed else -maxSpeed
             }
         } else {
-            val decel = if (p.onGround) GROUND_FRICTION else AIR_FRICTION
+            // Lod: minimalny opór — gracz poślizguje, jeżeli się poruszał. Po opuszczeniu lódu
+            // krótko jeszcze jezi ogonem (slideTimer).
+            val decel = when {
+                onIce -> ICE_FRICTION
+                p.slideTimer > 0f -> SLIDE_FRICTION
+                else -> if (p.onGround) GROUND_FRICTION else AIR_FRICTION
+            }
             if (abs(p.vx) <= decel * dt) p.vx = 0f
             else p.vx -= (if (p.vx > 0f) 1f else -1f) * decel * dt
         }
@@ -486,7 +521,12 @@ class JumpEngine(
         var jumpedOffPartner = false
         if (p.jumpBufferTimer > 0f && p.coyoteTimer > 0f) {
             jumpedOffPartner = p.standingOnPlayerId != 0
-            p.vy = if (jumpedOffPartner) COOP_BOOST_JUMP_VY else JUMP_VY
+            val superJump = p.superJumpTimer > 0f
+            p.vy = when {
+                jumpedOffPartner -> COOP_BOOST_JUMP_VY
+                superJump -> SUPER_JUMP_VY
+                else -> JUMP_VY
+            }
             p.onGround = false
             p.standingOnPlayerId = 0
             p.coyoteTimer = 0f
@@ -598,6 +638,7 @@ class JumpEngine(
         WeaponKind.SPREAD -> 8
         WeaponKind.LASER -> 3
         WeaponKind.RAPID -> 10
+        WeaponKind.MEGA -> 3
     }
 
     private fun cooldownFor(weapon: WeaponKind): Float = when (weapon) {
@@ -605,6 +646,7 @@ class JumpEngine(
         WeaponKind.SPREAD -> 0.34f
         WeaponKind.LASER -> 0.30f
         WeaponKind.RAPID -> 0.09f
+        WeaponKind.MEGA -> 0.55f
     }
 
     /** Tworzy pocisk(i) dla danej broni. Współrzędne liczone od gracza, kierunek z `facingRight`. */
@@ -633,6 +675,7 @@ class JumpEngine(
             }
             WeaponKind.LASER -> spawn(vx = 18.0f, vy = 0f, life = 1.6f)
             WeaponKind.RAPID -> spawn(vx = 15.0f, vy = 0.8f, life = 1.8f)
+            WeaponKind.MEGA -> spawn(vx = MEGA_FIRE_VX, vy = 0f, life = 2.4f)
         }
     }
 
@@ -747,6 +790,9 @@ class JumpEngine(
             p.dropThroughTimer = 0f
             p.pipeTimer = 0f
             p.pipeIndex = -1
+            p.superJumpTimer = 0f
+            p.slideTimer = 0f
+            p.wasOnIce = false
         }
     }
 
@@ -758,24 +804,36 @@ class JumpEngine(
         if (idx !in level.pipes.indices) return
         val spec = level.pipes[idx]
 
+        // Przejazd przez kanał rury: wizualny efekt opadania w głąb zachodzi w [updatePlayer].
         spawnParticles(p.centerX, p.centerY, 0xFF94A3B8, 10)
 
         when (spec.kind) {
-            // Rura na powierzchni: przede wszystkim prowadzi do świata pod spodem.
-            PipeKind.BONUS_FORWARD -> {
+            // Rura „plusowa" (pełna monet): transport przez kanał, zbieranie monet + punkty.
+            // Jeśli na powierzchni istnieje świat pod spodem, rura prowadzi do niego (jak w Mario).
+            PipeKind.POSITIVE_FULL -> {
                 if (!inInnerWorld && enterInnerWorld(returnCol = spec.exitCol)) return
-                // brak podziemi w tej planszy — zachowujemy stare zachowanie (skrót do przodu)
                 placePlayerOnGround(spec.exitCol)
-                coins += 5
-                score += 500
-                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "BONUS!", 0xFF34D399)
+                coins += POSITIVE_PIPE_COINS
+                score += POSITIVE_PIPE_SCORE
+                levelCoins += POSITIVE_PIPE_COINS
+                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "+${POSITIVE_PIPE_COINS}!", 0xFF34D399)
+                for (i in 0 until POSITIVE_PIPE_COINS) {
+                    spawnParticles(p.centerX + (i - 2) * 0.25f, p.centerY, 0xFFFACC15, 3)
+                }
                 emitSound(SoundEvent.POWER_UP)
             }
 
-            PipeKind.PENALTY_BACKWARD -> {
+            // Rura „minusowa" (pusta): transport w tył, traci się czas — pułapka czasowa.
+            PipeKind.NEGATIVE_EMPTY -> {
                 placePlayerOnGround(spec.exitCol)
-                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "OOPS!", 0xFFF87171)
-                emitSound(SoundEvent.BUMP)
+                timeLeft = (timeLeft - NEGATIVE_PIPE_TIME_PENALTY_SEC).coerceAtLeast(0f)
+                spawnPopup(
+                    players.firstOrNull()?.centerX ?: 0f,
+                    players.firstOrNull()?.y ?: 0f,
+                    "-${NEGATIVE_PIPE_TIME_PENALTY_SEC.toInt()}s",
+                    0xFFF87171
+                )
+                emitSound(SoundEvent.HURT)
             }
 
             // Wyjście z podziemi na powierzchnię — w kolumnie zapisanej przy wejściu.
@@ -803,6 +861,15 @@ class JumpEngine(
         val rightCol = floor(p.x + p.width - 0.06f).toInt()
         if (leftCol > rightCol) return false
         return (leftCol..rightCol).any { tileAt(row, it).oneWay }
+    }
+
+    /** Czy gracz stoi na lodowym kaflu (poślizg)? */
+    private fun standsOnIcyTile(p: PlayerEntity): Boolean {
+        val row = floor(p.y + p.height + 0.08f).toInt()
+        val leftCol = floor(p.x + 0.06f).toInt()
+        val rightCol = floor(p.x + p.width - 0.06f).toInt()
+        if (leftCol > rightCol) return false
+        return (leftCol..rightCol).any { tileAt(row, it).icy }
     }
 
     private fun resolveVerticalTiles(p: PlayerEntity, prevBottom: Float) {
@@ -1028,6 +1095,28 @@ class JumpEngine(
                     e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
                     updateShooter(e, dt)
                 }
+                e.kind == EnemyKind.SLIDERR -> {
+                    // Lodowy płaz: szybki, poślizgliwy — po odbicia od ściany zaczyna poślizg.
+                    e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
+                    if (onSolidGround(e)) {
+                        val aheadCol = floor(if (e.vx > 0f) e.x + e.width + 0.1f else e.x - 0.1f).toInt()
+                        val belowRow = floor(e.y + e.height + 0.15f).toInt()
+                        val ahead = tileAt(belowRow, aheadCol)
+                        if (ahead.icy) {
+                            // Na lodzie: poślizg — łagodne przyspieszanie do prędkości poślizgu.
+                            if (abs(e.vx) < ICE_SLIDE_SPEED) {
+                                e.vx += (if (e.vx > 0f) 1f else -1f) * ICE_SLIDE_SPEED * 0.35f * dt
+                            }
+                        } else if (!ahead.solid) {
+                            // Krawędź — odbicie.
+                            e.vx = -e.vx
+                        }
+                    }
+                    moveEnemyWithCollisions(e, dt)
+                }
+                e.kind == EnemyKind.SKYRAID -> {
+                    updateSkyraid(e, dt)
+                }
                 else -> {
                     e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
                     if (e.kind == EnemyKind.HOPPER && abs(e.vy) < 0.05f && onSolidGround(e)) {
@@ -1138,6 +1227,43 @@ class JumpEngine(
         e.y = (e.baseY + kotlin.math.sin(e.animTime * 3.4f) * 0.95f).coerceIn(1.2f, level.height - 2.5f)
     }
 
+    /** Latająca wyspa-głowa: leci po prostym wzorcu lekkim falistym, rzuca pociskami w gracza. */
+    private fun updateSkyraid(e: EnemyEntity, dt: Float) {
+        e.x += e.vx * dt
+        if (e.x < e.homeX - 5f) {
+            e.x = e.homeX - 5f
+            e.vx = abs(e.vx)
+        } else if (e.x > e.homeX + 5f) {
+            e.x = e.homeX + 5f
+            e.vx = -abs(e.vx)
+        }
+        e.facingRight = e.vx > 0f
+        e.y = (e.baseY + kotlin.math.sin(e.animTime * 2.2f) * 1.2f).coerceIn(1.5f, level.height - 2.8f)
+
+        // Atak: rzuca pocisk w najbliższego gracza w pobliżu.
+        val target = players.filter { it.alive && !it.bubbled }
+            .minByOrNull { abs(it.centerX - (e.x + e.width / 2f)) }
+        if (target != null) {
+            e.facingRight = target.centerX > e.x + e.width / 2f
+            val dist = abs(target.centerX - (e.x + e.width / 2f))
+            e.actionTimer -= dt
+            if (e.actionTimer <= 0f && dist < 16f) {
+                e.actionTimer = 2.4f
+                val dir = if (e.facingRight) 1f else -1f
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = if (dir > 0f) e.x + e.width else e.x - 0.45f,
+                    y = e.y + e.height * 0.35f,
+                    vx = dir * 5.5f,
+                    vy = 0f,
+                    life = 3.4f
+                )
+                emitSound(SoundEvent.FIREBALL)
+            }
+        }
+    }
+
     private fun updateShooter(e: EnemyEntity, dt: Float) {
         moveEnemyWithCollisions(e, dt)
         val target = players.filter { it.alive && !it.bubbled }
@@ -1169,15 +1295,20 @@ class JumpEngine(
         boss.actionTimer -= dt
         if (boss.actionTimer <= 0f) {
             val enraged = boss.kind == EnemyKind.SHADOW_BOSS && boss.hp <= 2
+            val hpHalf = boss.kind == EnemyKind.VOLCANO_KING && boss.hp <= boss.maxHp / 2
             boss.actionTimer = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> 1.85f
                 EnemyKind.SHADOW_BOSS -> if (enraged) 1.35f else 1.75f
+                EnemyKind.FOREST_GOLEM -> 2.3f
+                EnemyKind.VOLCANO_KING -> if (hpHalf) 1.5f else 2.0f
                 else -> 2.1f
             }
             if (onSolidGround(boss)) {
                 boss.vy = when (boss.kind) {
                     EnemyKind.FROST_BOSS -> -11.2f
                     EnemyKind.SHADOW_BOSS -> -12.0f
+                    EnemyKind.FOREST_GOLEM -> -9.0f
+                    EnemyKind.VOLCANO_KING -> -11.5f
                     else -> -10.0f
                 }
             }
@@ -1186,6 +1317,8 @@ class JumpEngine(
             val speed = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> 7.4f
                 EnemyKind.SHADOW_BOSS -> if (enraged) 8.4f else 7.6f
+                EnemyKind.FOREST_GOLEM -> 5.6f
+                EnemyKind.VOLCANO_KING -> if (hpHalf) 8.2f else 6.6f
                 else -> 6.8f
             }
             fireballs += FireballEntity(
@@ -1217,6 +1350,39 @@ class JumpEngine(
                     vy = -4.2f,
                     life = 4.0f
                 )
+            } else if (boss.kind == EnemyKind.FOREST_GOLEM) {
+                // Golem rzuca dwa kamienie: jeden płaski, drugi z łukiem.
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = spawnX,
+                    y = boss.y + boss.height * 0.15f,
+                    vx = dir * (speed * 0.8f),
+                    vy = -3.5f,
+                    life = 4.2f
+                )
+            } else if (boss.kind == EnemyKind.VOLCANO_KING) {
+                // Król Wulkanu: w drugiej fazie wyrzuca płomienne pociski w trzech kierunkach.
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = spawnX,
+                    y = boss.y + boss.height * 0.2f,
+                    vx = dir * (speed * 0.9f),
+                    vy = -2.0f,
+                    life = 4.0f
+                )
+                if (hpHalf) {
+                    fireballs += FireballEntity(
+                        id = nextEntityId++,
+                        fromBoss = true,
+                        x = spawnX,
+                        y = boss.y + boss.height * 0.1f,
+                        vx = dir * (speed * 0.7f),
+                        vy = -5.5f,
+                        life = 4.0f
+                    )
+                }
             }
             emitSound(SoundEvent.FIREBALL)
         }
@@ -1229,8 +1395,13 @@ class JumpEngine(
         if (boss.hp <= 0) {
             boss.alive = false
             bossDefeated = true
-            score += 2000
-            spawnPopup(boss.x + boss.width / 2f, boss.y, "+2000!", 0xFFFDE047)
+            val bossBonus = when (boss.kind) {
+                EnemyKind.VOLCANO_KING -> 5000
+                EnemyKind.FOREST_GOLEM -> 4000
+                else -> 2000
+            }
+            score += bossBonus
+            spawnPopup(boss.x + boss.width / 2f, boss.y, "+$bossBonus!", 0xFFFDE047)
             emitSound(SoundEvent.LEVEL_CLEAR)
             players.filter { it.alive }.forEach { it.reachedGoal = true }
         }
@@ -1365,6 +1536,13 @@ class JumpEngine(
             ItemKind.WEAPON_SPREAD -> giveWeapon(p, WeaponKind.SPREAD, "SPREAD!", 0xFFA3E635)
             ItemKind.WEAPON_LASER -> giveWeapon(p, WeaponKind.LASER, "LASER!", 0xFF67E8F9)
             ItemKind.WEAPON_RAPID -> giveWeapon(p, WeaponKind.RAPID, "RAPID!", 0xFFF472B6)
+            ItemKind.WEAPON_MEGA -> giveWeapon(p, WeaponKind.MEGA, "MEGA!", 0xFFFB7185)
+            ItemKind.SUPER_JUMP -> {
+                p.superJumpTimer = SUPER_JUMP_DURATION
+                score += 500
+                emitSound(SoundEvent.POWER_UP)
+                spawnPopup(p.centerX, p.y, "SUPER JUMP!", 0xFFA3E635)
+            }
             ItemKind.STAR -> {
                 p.starTimer = 9.0f
                 score += 1000
@@ -1424,7 +1602,13 @@ class JumpEngine(
                 for (e in enemies) {
                     if (!e.alive || e.squashTimer > 0f) continue
                     if (overlaps(fb.x, fb.y, 0.35f, 0.35f, e.x, e.y, e.width, e.height)) {
-                        if (e.kind.isBoss) hitBoss(e) else defeatEnemy(e, bonus = 200)
+                        if (e.kind.isBoss) {
+                            // Buster-karabin trafi bossa dwukrotnie (podwójne uszkodzenie).
+                            hitBoss(e)
+                            if (fb.kind == WeaponKind.MEGA) hitBoss(e)
+                        } else {
+                            defeatEnemy(e, bonus = 200)
+                        }
                         hit = true
                         break
                     }
@@ -1471,10 +1655,11 @@ class JumpEngine(
 
     private fun damagePlayer(p: PlayerEntity) {
         if (p.hurtTimer > 0f || p.starTimer > 0f || p.bubbled || !p.alive) return
-        if (p.form != PowerForm.SMALL || p.weapon != null) {
+        if (p.form != PowerForm.SMALL || p.weapon != null || p.superJumpTimer > 0f) {
             val bottom = p.y + p.height
             p.form = PowerForm.SMALL
             p.weapon = null
+            p.superJumpTimer = 0f
             p.y = bottom - p.height
             p.hurtTimer = 2.0f
             emitSound(SoundEvent.HURT)
@@ -1600,7 +1785,9 @@ class JumpEngine(
                 if (p.bubbled) 1 else 0, if (p.alive) 1 else 0,
                 f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0,
                 // dodatki po v1.9.2: broń i stan wciągania do rury
-                p.weapon?.name ?: "-", f2(p.pipeTimer)
+                p.weapon?.name ?: "-", f2(p.pipeTimer),
+                // buster-itemy: super-skok i poślizg na lodzie
+                f2(p.superJumpTimer), f2(p.slideTimer)
             ).joinToString(",")
         }).append('~')
 
@@ -1708,7 +1895,9 @@ class JumpEngine(
                     reachedGoal = f[12] == "1",
                     weapon = f.getOrNull(13)?.takeIf { it != "-" && it != "null" }
                         ?.let { runCatching { WeaponKind.valueOf(it) }.getOrNull() },
-                    pipeTimer = f.getOrNull(14)?.toFloatOrNull() ?: 0f
+                    pipeTimer = f.getOrNull(14)?.toFloatOrNull() ?: 0f,
+                    superJumpTimer = f.getOrNull(15)?.toFloatOrNull() ?: 0f,
+                    slideTimer = f.getOrNull(16)?.toFloatOrNull() ?: 0f
                 )
             }
             if (nextPlayers.isNotEmpty()) players = nextPlayers
@@ -1876,6 +2065,12 @@ class JumpEngine(
         const val AIR_ACCEL = 22f
         const val GROUND_FRICTION = 32f
         const val AIR_FRICTION = 8f
+        /** Opór na lodzie — ułamkowy wobec normalnego; gracz długo jezi ogonem. */
+        const val ICE_FRICTION = 2.2f
+        /** Wzmocniony opór w trakcie poślizgu po opuszczeniu lódu (powoli wraca do normy). */
+        const val SLIDE_FRICTION = 8f
+        /** Prędkość maksymalna poślizgu po lodzie — nieco wyższa niż bieg. */
+        const val ICE_SLIDE_SPEED = 10.5f
         const val GRAVITY = 38.0f
         const val JUMP_VY = -16.8f
         const val COOP_BOOST_JUMP_VY = -19.0f
@@ -1891,6 +2086,24 @@ class JumpEngine(
 
         /** Czas „wciągania" gracza do rury (opadanie + teleport na wyjściu). */
         const val PIPE_TRAVEL_TIME = 0.45f
+
+        /** Kwota drami czasu za przejazd przez rurę pustą (minusową). */
+        const val NEGATIVE_PIPE_TIME_PENALTY_SEC = 8f
+
+        /** Kwota monet zbieranych podczas przejazdu przez rurę pełną (plusową). */
+        const val POSITIVE_PIPE_COINS = 5
+
+        /** Kwota punktów za przejazd przez rurę pełną. */
+        const val POSITIVE_PIPE_SCORE = 500
+
+        /** Czas trwania buster-itema „super-skok". */
+        const val SUPER_JUMP_DURATION = 9.0f
+
+        /** Wielokrotność siły skoku dla super-skoku. */
+        const val SUPER_JUMP_VY = -22.5f
+
+        /** Prędkość pocisku buster-karabinu (MEGA) oraz jego odruchu. */
+        const val MEGA_FIRE_VX = 16.0f
 
         /** Minimalna prędkość opadania, przy której lądowanie podnosi kurz. */
         const val LANDING_DUST_MIN_SPEED = 7f

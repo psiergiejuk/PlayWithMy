@@ -85,13 +85,13 @@ class JumpEngineTest {
         assertTrue(lvl12.bossDefeated)
         assertEquals(GameStatus.LEVEL_CLEAR, lvl12.status)
 
-        // Grand finale level 16 (Shadow Emperor) -> VICTORY
-        val lvl16 = JumpEngine(initialLevelIndex = 16, mode = GameMode.SOLO)
-        assertTrue(lvl16.enemies.any { it.kind == EnemyKind.SHADOW_BOSS && it.hp == 5 })
-        touchAxe(lvl16)
-        assertTrue(lvl16.axeTriggered)
-        assertTrue(lvl16.bossDefeated)
-        assertEquals(GameStatus.VICTORY, lvl16.status)
+        // Grand finale level 26 (Volcano King) -> VICTORY
+        val lvl26 = JumpEngine(initialLevelIndex = 26, mode = GameMode.SOLO)
+        assertTrue(lvl26.enemies.any { it.kind == EnemyKind.VOLCANO_KING && it.hp == EnemyKind.VOLCANO_KING.maxHp })
+        touchAxe(lvl26)
+        assertTrue(lvl26.axeTriggered)
+        assertTrue(lvl26.bossDefeated)
+        assertEquals(GameStatus.VICTORY, lvl26.status)
     }
 
     private fun touchAxe(engine: JumpEngine) {

@@ -327,16 +327,22 @@ fun GameScreen(
             val bossLabel = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> strings.frostBossHp
                 EnemyKind.SHADOW_BOSS -> strings.shadowBossHp
+                EnemyKind.FOREST_GOLEM -> strings.forestGolemHp
+                EnemyKind.VOLCANO_KING -> strings.volcanoKingHp
                 else -> strings.bossHp
             }
             val bossBarColor = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> Color(0xFF38BDF8)
                 EnemyKind.SHADOW_BOSS -> Color(0xFFA855F7)
+                EnemyKind.FOREST_GOLEM -> Color(0xFF22C55E)
+                EnemyKind.VOLCANO_KING -> Color(0xFFF97316)
                 else -> Color(0xFFEF4444)
             }
             val bossLabelColor = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> Color(0xFFBAE6FD)
                 EnemyKind.SHADOW_BOSS -> Color(0xFFE9D5FF)
+                EnemyKind.FOREST_GOLEM -> Color(0xFF86EFAC)
+                EnemyKind.VOLCANO_KING -> Color(0xFFFDBA74)
                 else -> Color(0xFFFCA5A5)
             }
             Surface(
@@ -674,6 +680,7 @@ private fun DrawScope.drawGameWorld(
             fb.kind == com.jumponly.core.WeaponKind.SPREAD -> Color(0xFFA3E635)
             fb.kind == com.jumponly.core.WeaponKind.LASER -> Color(0xFF67E8F9)
             fb.kind == com.jumponly.core.WeaponKind.RAPID -> Color(0xFFF472B6)
+            fb.kind == com.jumponly.core.WeaponKind.MEGA -> Color(0xFFFB7185)
             else -> Color(0xFFF97316)
         }
         if (fb.kind == com.jumponly.core.WeaponKind.LASER && !fb.fromBoss) {
@@ -836,6 +843,14 @@ private fun DrawScope.drawTile(
             drawLine(mortar, Offset(x + s * 0.25f, y + s * 0.5f), Offset(x + s * 0.25f, y + s), strokeWidth = 2f)
             drawLine(mortar, Offset(x + s * 0.75f, y + s * 0.5f), Offset(x + s * 0.75f, y + s), strokeWidth = 2f)
             drawRect(color = mortar, topLeft = Offset(x, y), size = Size(s, s), style = Stroke(width = 1.5f))
+        }
+        TileType.ICE -> {
+            // Lodowe grunty: przezroczysta, połyskująca powierzchnia z efektem poślizgu.
+            drawRect(color = Color(0xFF7DD3FC).copy(alpha = 0.85f), topLeft = Offset(x, y), size = Size(s + 0.5f, s + 0.5f))
+            drawRect(color = Color(0xFFE0F2FE).copy(alpha = 0.55f), topLeft = Offset(x + 1f, y + 1f), size = Size(s - 2f, s * 0.3f))
+            // Przecieki lodu
+            drawLine(Color(0xFFBAE6FD).copy(alpha = 0.5f), Offset(x + s * 0.2f, y + s * 0.5f), Offset(x + s * 0.8f, y + s * 0.7f), strokeWidth = 1.5f)
+            drawLine(Color(0xFFBAE6FD).copy(alpha = 0.4f), Offset(x + s * 0.4f, y + s * 0.65f), Offset(x + s * 0.9f, y + s * 0.9f), strokeWidth = 1.5f)
         }
         TileType.QUESTION_COIN, TileType.QUESTION_POWER, TileType.QUESTION_STAR, TileType.QUESTION_ONEUP -> {
             val shimmer = (sin(time * 5f) * 0.12f + 0.88f).coerceIn(0.75f, 1f)
@@ -1002,11 +1017,12 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             drawCircle(color = Color(0xFFF97316), radius = s * 0.32f, center = Offset(x + s * 0.36f, y + s * 0.36f))
             drawCircle(color = Color(0xFFFEF08A), radius = s * 0.18f, center = Offset(x + s * 0.36f, y + s * 0.36f))
         }
-        ItemKind.WEAPON_SPREAD, ItemKind.WEAPON_LASER, ItemKind.WEAPON_RAPID -> {
+        ItemKind.WEAPON_SPREAD, ItemKind.WEAPON_LASER, ItemKind.WEAPON_RAPID, ItemKind.WEAPON_MEGA -> {
             val (body, glyph) = when (item.kind) {
                 ItemKind.WEAPON_SPREAD -> Color(0xFFA3E635) to "S"
                 ItemKind.WEAPON_LASER -> Color(0xFF67E8F9) to "L"
-                else -> Color(0xFFF472B6) to "R"
+                ItemKind.WEAPON_RAPID -> Color(0xFFF472B6) to "R"
+                else -> Color(0xFFFB7185) to "M"
             }
             val pulse = 0.85f + abs(sin(time * 4f + item.id)) * 0.15f
             val r = s * 0.34f * pulse
@@ -1016,6 +1032,17 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             drawCircle(color = body, radius = r, center = Offset(cx, cy), style = Stroke(width = 3f))
             drawCircle(color = body.copy(alpha = 0.35f), radius = r * 0.6f, center = Offset(cx, cy))
             drawLine(body, Offset(cx - r * 0.4f, cy + r * 0.55f), Offset(cx + r * 0.4f, cy + r * 0.55f), strokeWidth = 3f)
+        }
+        ItemKind.SUPER_JUMP -> {
+            // Buster-item „super-skok": znak błyskawicznego skoku.
+            val pulse = 0.85f + abs(sin(time * 5f + item.id)) * 0.15f
+            val cx = x + s * 0.36f
+            val cy = y + s * 0.4f
+            drawCircle(color = Color(0xFFA3E635).copy(alpha = pulse), radius = s * 0.3f, center = Offset(cx, cy))
+            drawCircle(color = Color(0xFFA3E635).copy(alpha = pulse), radius = s * 0.3f, center = Offset(cx, cy), style = Stroke(width = 2.5f))
+            // Znak minusa przez koło (super-skok w górę)
+            drawLine(Color.White, Offset(cx - s * 0.12f, cy), Offset(cx + s * 0.12f, cy), strokeWidth = 3f)
+            drawLine(Color.White, Offset(cx, cy - s * 0.12f), Offset(cx, cy + s * 0.12f), strokeWidth = 3f)
         }
         ItemKind.STAR -> {
             val hueColor = if (((time * 10f).toInt() % 2) == 0) Color(0xFFFDE047) else Color(0xFFF97316)
@@ -1104,21 +1131,49 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
             drawRoundRect(color = Color(0xFF0F172A), topLeft = Offset(nozzleX, ey + h * 0.38f), size = Size(w * 0.30f, h * 0.24f), cornerRadius = CornerRadius(4f, 4f))
             drawCircle(Color(0xFFFDE047), radius = w * 0.11f, center = Offset(x + w * 0.5f, ey + h * 0.52f))
         }
-        EnemyKind.BOSS, EnemyKind.FROST_BOSS, EnemyKind.SHADOW_BOSS -> {
+        EnemyKind.SLIDERR -> {
+            // Lodowy płaz: szorstka, zielono-lodowa skóra z ogonem sklejającym po lodzie.
+            drawRoundRect(color = Color(0xFF0E7490), topLeft = Offset(x, ey + h * 0.2f), size = Size(w, h * 0.8f), cornerRadius = CornerRadius(w * 0.3f, w * 0.3f))
+            drawRoundRect(color = Color(0xFF67E8F9).copy(alpha = 0.5f), topLeft = Offset(x + w * 0.1f, ey + h * 0.3f), size = Size(w * 0.8f, h * 0.3f), cornerRadius = CornerRadius(w * 0.2f, w * 0.2f))
+            val eyeX = if (e.facingRight) x + w * 0.66f else x + w * 0.2f
+            drawCircle(Color.White, radius = w * 0.1f, center = Offset(eyeX, ey + h * 0.4f))
+            drawCircle(Color.Black, radius = w * 0.05f, center = Offset(eyeX, ey + h * 0.4f))
+            // Ogon poślizgu
+            drawLine(Color(0xFF0E7490), Offset(if (e.facingRight) x else x + w, ey + h * 0.7f), Offset(if (e.facingRight) x - w * 0.3f else x + w * 1.3f, ey + h * 0.85f), strokeWidth = 3f)
+        }
+        EnemyKind.SKYRAID -> {
+            // Latająca wyspa-głowa: wyspa z chmurzącą korpusem i oczami.
+            val flap = sin(time * 8f + e.id) * h * 0.1f
+            drawRoundRect(color = Color(0xFF475569), topLeft = Offset(x, ey + h * 0.3f), size = Size(w, h * 0.55f), cornerRadius = CornerRadius(w * 0.25f, w * 0.25f))
+            drawRoundRect(color = Color(0xFF94A3B8), topLeft = Offset(x + w * 0.1f, ey + h * 0.4f), size = Size(w * 0.8f, h * 0.25f), cornerRadius = CornerRadius(w * 0.15f, w * 0.15f))
+            // Małe chmury lódzi wciągające
+            drawOval(color = Color(0xFFF1F5F9), topLeft = Offset(x - w * 0.1f, ey + h * 0.75f + flap), size = Size(w * 0.4f, h * 0.18f))
+            drawOval(color = Color(0xFFCBD5E1), topLeft = Offset(x + w * 0.7f, ey + h * 0.75f - flap), size = Size(w * 0.4f, h * 0.18f))
+            val eyeX = if (e.facingRight) x + w * 0.66f else x + w * 0.2f
+            drawCircle(Color(0xFFEF4444), radius = w * 0.09f, center = Offset(eyeX, ey + h * 0.42f))
+            drawCircle(Color(0xFFFEF08A), radius = w * 0.045f, center = Offset(eyeX, ey + h * 0.42f))
+        }
+        EnemyKind.BOSS, EnemyKind.FROST_BOSS, EnemyKind.SHADOW_BOSS, EnemyKind.FOREST_GOLEM, EnemyKind.VOLCANO_KING -> {
             val pulse = sin(time * 6f) * 2f
             val shellColor = when (e.kind) {
                 EnemyKind.FROST_BOSS -> Color(0xFF0284C7)
                 EnemyKind.SHADOW_BOSS -> Color(0xFF4C1D95)
+                EnemyKind.FOREST_GOLEM -> Color(0xFF166534)
+                EnemyKind.VOLCANO_KING -> Color(0xFF7F1D1D)
                 else -> Color(0xFF15803D)
             }
             val bellyColor = when (e.kind) {
                 EnemyKind.FROST_BOSS -> Color(0xFFBAE6FD)
                 EnemyKind.SHADOW_BOSS -> Color(0xFFF59E0B)
+                EnemyKind.FOREST_GOLEM -> Color(0xFF86EFAC)
+                EnemyKind.VOLCANO_KING -> Color(0xFFFB923C)
                 else -> Color(0xFFFACC15)
             }
             val spikeColor = when (e.kind) {
                 EnemyKind.FROST_BOSS -> Color(0xFFE0F2FE)
                 EnemyKind.SHADOW_BOSS -> Color(0xFFE9D5FF)
+                EnemyKind.FOREST_GOLEM -> Color(0xFF4D7C0F)
+                EnemyKind.VOLCANO_KING -> Color(0xFF7C2D12)
                 else -> Color(0xFFF8FAFC)
             }
             drawRoundRect(color = shellColor, topLeft = Offset(x, ey + h * 0.12f), size = Size(w, h * 0.88f), cornerRadius = CornerRadius(14f, 14f))
@@ -1132,6 +1187,16 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
                 lineTo(x + w * 0.84f, ey + h * 0.14f)
             }
             drawPath(spike, spikeColor)
+            // Vulcano King: płomienne piórka na głowie
+            if (e.kind == EnemyKind.VOLCANO_KING) {
+                val flame = Path().apply {
+                    moveTo(x + w * 0.3f, ey + h * 0.12f)
+                    lineTo(x + w * 0.5f, ey - 14f + sin(time * 10f) * 4f)
+                    lineTo(x + w * 0.7f, ey + h * 0.12f)
+                }
+                drawPath(flame, Color(0xFFF97316))
+                drawPath(flame, Color(0xFFFDE047))
+            }
             val eyeX = if (e.facingRight) x + w * 0.68f else x + w * 0.26f
             drawCircle(Color(0xFFEF4444), radius = w * 0.09f, center = Offset(eyeX, ey + h * 0.26f))
             drawCircle(Color(0xFFFEF08A), radius = w * 0.045f, center = Offset(eyeX, ey + h * 0.26f))
@@ -1165,6 +1230,29 @@ private fun DrawScope.drawHero(p: PlayerEntity, x: Float, y: Float, s: Float, ti
             topLeft = Offset(x - 6f, y - 6f),
             size = Size(w + 12f, h + 12f)
         )
+    }
+
+    // Super-skok: złota aura i efekt przyspieszenia w górę
+    if (p.superJumpTimer > 0f) {
+        drawOval(
+            color = Color(0xFFA3E635).copy(alpha = 0.35f),
+            topLeft = Offset(x - 4f, y - 4f),
+            size = Size(w + 8f, h + 8f)
+        )
+        // Kierujące strzałki w górę
+        for (i in 0 until 3) {
+            val ax = x + w * (0.2f + i * 0.3f)
+            drawLine(Color(0xFFA3E635).copy(alpha = 0.7f), Offset(ax, y - 4f - i * 3f), Offset(ax, y - 10f - i * 3f), strokeWidth = 2f)
+        }
+    }
+
+    // Poślizg na lodzie: bieły „dym" pośladka za łyżkarzem
+    if (p.slideTimer > 0f || (p.wasOnIce && abs(p.vx) > 2f)) {
+        for (i in 0 until 3) {
+            val sx = x + w * (0.2f + i * 0.25f)
+            val sy = y + h * 0.92f
+            drawCircle(Color(0xFFE0F2FE).copy(alpha = 0.5f), radius = s * 0.12f, center = Offset(sx, sy))
+        }
     }
 
     val stride = if (abs(p.vx) > 0.3f) sin(time * 16f) * w * 0.14f else 0f

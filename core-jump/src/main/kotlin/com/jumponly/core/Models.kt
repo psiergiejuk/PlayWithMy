@@ -45,16 +45,22 @@ enum class WeaponKind {
     /** Laser: bardzo szybki, bez grawitacji. */
     LASER,
     /** Karabin: szybkie, tanie pociski, krótki cooldown. */
-    RAPID
+    RAPID,
+    /** Buster-karabin: pojedynczy, silny pocisk o dużym uszkodzeniu i odruchu. */
+    MEGA
 }
 
 enum class TileType(
     val solid: Boolean = false,
     val oneWay: Boolean = false,
-    val hazard: Boolean = false
+    val hazard: Boolean = false,
+    /** Lodowe gruncie: solid, ale poślizgliwe — gracz po jej opuszczeniu długo jezi ogonem. */
+    val icy: Boolean = false
 ) {
     EMPTY,
     GROUND(solid = true),
+    /** Lodowe grunty: solid, ale poślizgliwe — po opuszczeniu gracz długo jezi ogonem. */
+    ICE(solid = true, icy = true),
     BRICK(solid = true),
     QUESTION_COIN(solid = true),
     QUESTION_POWER(solid = true),
@@ -86,16 +92,27 @@ enum class EnemyKind {
     FLIER,
     SHOOTER,
     FROST_BOSS,
-    SHADOW_BOSS;
+    SHADOW_BOSS,
+    /** Lodowy płaz: porusza się po lodzie szybko i poślizgliwie, nie da się zhamować. */
+    SLIDERR,
+    /** Latająca wyspa-głowa: leci po prostym wzorcu, rzuca pociskami. */
+    SKYRAID,
+    /** Kolossalny Golem Lasu: duży, wolny, atakuje stompem i wyrzuca kamienie. */
+    FOREST_GOLEM,
+    /** Wielki Król Wulkanu: finałowy boss erupcyjny z dwiema  fazami. */
+    VOLCANO_KING;
 
     val isBoss: Boolean
-        get() = this == BOSS || this == FROST_BOSS || this == SHADOW_BOSS
+        get() = this == BOSS || this == FROST_BOSS || this == SHADOW_BOSS ||
+            this == FOREST_GOLEM || this == VOLCANO_KING
 
     val maxHp: Int
         get() = when (this) {
             BOSS -> 3
             FROST_BOSS -> 4
             SHADOW_BOSS -> 5
+            FOREST_GOLEM -> 6
+            VOLCANO_KING -> 8
             else -> 1
         }
 
@@ -104,6 +121,8 @@ enum class EnemyKind {
             BOSS -> 1.55f
             FROST_BOSS -> 1.65f
             SHADOW_BOSS -> 1.80f
+            FOREST_GOLEM -> 2.0f
+            VOLCANO_KING -> 2.2f
             else -> 0.82f
         }
 
@@ -112,6 +131,8 @@ enum class EnemyKind {
             BOSS -> 1.55f
             FROST_BOSS -> 1.65f
             SHADOW_BOSS -> 1.80f
+            FOREST_GOLEM -> 2.0f
+            VOLCANO_KING -> 2.2f
             else -> 0.82f
         }
 }
@@ -124,7 +145,11 @@ enum class ItemKind {
     ONE_UP,
     WEAPON_SPREAD,
     WEAPON_LASER,
-    WEAPON_RAPID
+    WEAPON_RAPID,
+    /** Buster-karabin: silny pocisk z odruchem (nowa broń). */
+    WEAPON_MEGA,
+    /** Buster-item: super-skok — długie, wyższe skoki przez okres. */
+    SUPER_JUMP
 }
 
 enum class SoundEvent {
@@ -203,6 +228,12 @@ data class PlayerEntity(
     /** Indeks użytej rury w `LevelDef.pipes` (-1 = brak). */
     var pipeIndex: Int = -1,
     var starTimer: Float = 0f,
+    /** > 0 = aktywny buster-item „super-skok": wyższe, dłuższe skoki. */
+    var superJumpTimer: Float = 0f,
+    /** > 0 = gracz poślizguje po lodzie (trwa przez krótki okres po opuszczeniu lódu). */
+    var slideTimer: Float = 0f,
+    /** Poprzednia klatka: czy gracz stał na lodzie (do przejścia poślizgu po opuszczeniu). */
+    var wasOnIce: Boolean = false,
     var fireCooldown: Float = 0f,
     var bubbled: Boolean = false,
     var bubbleTimer: Float = 0f,
@@ -326,10 +357,16 @@ data class EnemySpawn(
 )
 
 enum class PipeKind {
-    /** Rura na powierzchni: prowadzi do świata pod spodem (albo, gdy go brak, przenosi do przodu). */
-    BONUS_FORWARD,
-    /** Rura-pułapka na powierzchni: cofa gracza, nic nie daje. */
-    PENALTY_BACKWARD,
+    /**
+     * Rura „plusowa" (pełna monet): transportuje gracza przez kanał pod rurą.
+     * Podczas przejazdu zbiera monety i dodaje punkty; wychodzi w kierunku przodu.
+     */
+    POSITIVE_FULL,
+    /**
+     * Rura „minusowa" (pusta): transportuje gracza przez kanał pod rurą.
+     * Podczas przejazdu traci czas (timeLeft) — pułapka czasowa; wychodzi w tył.
+     */
+    NEGATIVE_EMPTY,
     /** Rura w podziemiach: wyjście na powierzchnię w kolumnie [PipeSpec.exitCol]. */
     RETURN_TO_SURFACE,
     /** Zła rura w podziemiach: cofa do wejścia do podziemi (pętla, traci się czas). */
