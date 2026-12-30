@@ -44,11 +44,11 @@ fun DrawScope.shadedRoundRect(
         cornerRadius = cornerRadius
     )
     drawRoundRect(
-        color = color,
+        color = outline,
         topLeft = topLeft,
         size = size,
         cornerRadius = cornerRadius,
-        style = Stroke(width = outlineWidth, color = outline)
+        style = Stroke(width = outlineWidth)
     )
 }
 
@@ -65,7 +65,7 @@ fun DrawScope.shadedRect(
     outlineWidth: Float = outlineW(size.width.coerceAtLeast(size.height))
 ) {
     drawRect(brush = Brush.verticalGradient(listOf(topLight, bottomDark)), topLeft = topLeft, size = size)
-    drawRect(color = color, topLeft = topLeft, size = size, style = Stroke(width = outlineWidth, color = outline))
+    drawRect(color = outline, topLeft = topLeft, size = size, style = Stroke(width = outlineWidth))
 }
 
 /**
@@ -81,7 +81,7 @@ fun DrawScope.shadedOval(
     outlineWidth: Float = outlineW(size.width.coerceAtLeast(size.height))
 ) {
     drawOval(brush = Brush.verticalGradient(listOf(topLight, bottomDark)), topLeft = topLeft, size = size)
-    drawOval(color = color, topLeft = topLeft, size = size, style = Stroke(width = outlineWidth, color = outline))
+    drawOval(color = outline, topLeft = topLeft, size = size, style = Stroke(width = outlineWidth))
 }
 
 /**
@@ -96,8 +96,8 @@ fun DrawScope.shadedCircle(
     outline: Color = OUTLINE,
     outlineWidth: Float = outlineW(radius * 2f)
 ) {
-    drawCircle(brush = Brush.verticalGradient(listOf(highlight, shadow)), color = color, radius = radius, center = center)
-    drawCircle(color = color, radius = radius, center = center, style = Stroke(width = outlineWidth, color = outline))
+    drawCircle(brush = Brush.verticalGradient(listOf(highlight, shadow)), radius = radius, center = center)
+    drawCircle(color = outline, radius = radius, center = center, style = Stroke(width = outlineWidth))
 }
 
 /**

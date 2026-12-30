@@ -1116,7 +1116,8 @@ private fun DrawScope.drawTile(
                 lineTo(x + s * 0.56f, y + s * 0.88f)
                 close()
             }
-            drawPath(flag, Color(0xFF16A34A), style = Stroke(width = 1.5f, color = OUTLINE))
+            drawPath(flag, Color(0xFF16A34A))
+            drawPath(flag, OUTLINE, style = Stroke(width = 1.5f))
         }
         TileType.AXE -> {
             val bob = sin(time * 5f) * s * 0.08f
@@ -1192,12 +1193,12 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             // Dark backing circle
             drawCircle(color = Color(0xFF0F172A).copy(alpha = 0.55f), radius = r, center = Offset(cx, cy))
             // Ring with outline
-            drawCircle(color = body, radius = r, center = Offset(cx, cy), style = Stroke(width = 3f, color = OUTLINE))
+            drawCircle(color = body, radius = r, center = Offset(cx, cy), style = Stroke(width = 3f))
             // Inner glow
             drawCircle(color = body.copy(alpha = 0.35f), radius = r * 0.6f, center = Offset(cx, cy))
             // Direction bar
             drawLine(body, Offset(cx - r * 0.4f, cy + r * 0.55f), Offset(cx + r * 0.4f, cy + r * 0.55f),
-                strokeWidth = 3f, color = OUTLINE)
+                strokeWidth = 3f)
             // Specular
             highlightDot(cx - r * 0.3f, cy - r * 0.3f, r * 0.2f, r * 0.15f, 0.6f)
         }
@@ -1209,12 +1210,12 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             glowDisc(Offset(cx, cy), s * 0.35f, Color(0xFFA3E635), 0.35f * pulse)
             // Ring
             drawCircle(color = Color(0xFFA3E635).copy(alpha = pulse), radius = s * 0.3f, center = Offset(cx, cy),
-                style = Stroke(width = 2.5f, color = OUTLINE))
+                style = Stroke(width = 2.5f))
             // Minus sign through a circle (super jump up)
             drawLine(Color.White, Offset(cx - s * 0.12f, cy), Offset(cx + s * 0.12f, cy),
-                strokeWidth = 3f, color = OUTLINE)
+                strokeWidth = 3f)
             drawLine(Color.White, Offset(cx, cy - s * 0.12f), Offset(cx, cy + s * 0.12f),
-                strokeWidth = 3f, color = OUTLINE)
+                strokeWidth = 3f)
         }
         ItemKind.STAR -> {
             val hueColor = if (((time * 10f).toInt() % 2) == 0) Color(0xFFFDE047) else Color(0xFFF97316)
@@ -1224,7 +1225,9 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             glowDisc(Offset(cx, cy), s * 0.40f, hueColor, 0.4f)
             // Star
             drawPath(starPath(cx, cy, s * 0.34f, s * 0.14f, -20f + (time * 100f).toInt() % 360),
-                hueColor, style = Stroke(width = 1.5f, color = OUTLINE))
+                hueColor)
+            drawPath(starPath(cx, cy, s * 0.34f, s * 0.14f, -20f + (time * 100f).toInt() % 360),
+                OUTLINE, style = Stroke(width = 1.5f))
             // Eyes
             drawCircle(Color(0xFF0F172A), radius = s * 0.05f, center = Offset(cx - s * 0.08f, cy - s * 0.04f))
             drawCircle(Color(0xFF0F172A), radius = s * 0.05f, center = Offset(cx + s * 0.08f, cy - s * 0.04f))
@@ -1238,7 +1241,7 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
     val ey = y + (e.height * s - h)
 
     // Ground contact shadow
-    if (e.onGround) contactShadow(x + w * 0.5f, ey + h, w * 0.8f, 0.22f)
+    contactShadow(x + w * 0.5f, ey + h, w * 0.8f, 0.22f)
 
     when (e.kind) {
         EnemyKind.SHROOMLING -> {
@@ -1300,7 +1303,8 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
                 lineTo(x + w * 0.78f, ey)
                 lineTo(x + w * 0.90f, ey + h * 0.34f)
             }
-            drawPath(spikes, Color(0xFFF8FAFC), style = Stroke(width = 1.5f, color = OUTLINE))
+            drawPath(spikes, Color(0xFFF8FAFC))
+            drawPath(spikes, OUTLINE, style = Stroke(width = 1.5f))
             // Shell plates
             drawOval(darken(bodyC, 0.25f).copy(alpha = 0.5f), Offset(x + w * 0.20f, ey + h * 0.40f), Size(w * 0.60f, h * 0.30f))
             // Eye
@@ -1326,8 +1330,10 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
                 lineTo(x + w * 0.88f, ey + h * 0.62f)
                 close()
             }
-            drawPath(leftWing, wingC, style = Stroke(width = 1.5f, color = wingD))
-            drawPath(rightWing, wingC, style = Stroke(width = 1.5f, color = wingD))
+            drawPath(leftWing, wingC)
+            drawPath(leftWing, wingD, style = Stroke(width = 1.5f))
+            drawPath(rightWing, wingC)
+            drawPath(rightWing, wingD, style = Stroke(width = 1.5f))
             // Body
             val bodyC = Color(0xFF7E22CE)
             shadedOval(bodyC, Offset(x + w * 0.12f, ey + h * 0.18f), Size(w * 0.76f, h * 0.66f),
@@ -1432,7 +1438,8 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
                 lineTo(x + w * 0.64f, ey - 10f - pulse)
                 lineTo(x + w * 0.84f, ey + h * 0.14f)
             }
-            drawPath(spike, spikeColor, style = Stroke(width = 1.5f, color = OUTLINE))
+            drawPath(spike, spikeColor)
+            drawPath(spike, OUTLINE, style = Stroke(width = 1.5f))
             // Vulcano King: fiery plumes on the head
             if (e.kind == EnemyKind.VOLCANO_KING) {
                 val flame = Path().apply {
@@ -1441,7 +1448,8 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
                     lineTo(x + w * 0.70f, ey + h * 0.12f)
                 }
                 glowDisc(Offset(x + w * 0.5f, ey + h * 0.05f), w * 0.35f, Color(0xFFF97316), 0.5f)
-                drawPath(flame, Color(0xFFF97316), style = Stroke(width = 1.5f, color = OUTLINE))
+                drawPath(flame, Color(0xFFF97316))
+                drawPath(flame, OUTLINE, style = Stroke(width = 1.5f))
                 drawPath(flame, Color(0xFFFDE047))
             }
             // Eyes

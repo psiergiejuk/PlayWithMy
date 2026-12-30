@@ -97,6 +97,7 @@ fun DrawScope.drawWeaponTag(weapon: WeaponKind, cx: Float, topY: Float, sizePx: 
         WeaponKind.SPREAD -> Color(0xFFA3E635) to "S"
         WeaponKind.LASER -> Color(0xFF67E8F9) to "L"
         WeaponKind.RAPID -> Color(0xFFF472B6) to "R"
+        WeaponKind.MEGA -> Color(0xFFFBBF24) to "M"
     }
     val bob = sin(time * 4f) * sizePx * 0.04f
     val cy = topY - sizePx * 0.34f + bob
@@ -106,7 +107,7 @@ fun DrawScope.drawWeaponTag(weapon: WeaponKind, cx: Float, topY: Float, sizePx: 
     // Dark backing
     drawCircle(color = Color(0xFF0F172A).copy(alpha = 0.55f), radius = radius, center = Offset(cx, cy))
     // Outlined ring
-    drawCircle(color = color, radius = radius, center = Offset(cx, cy), style = Stroke(width = sizePx * 0.045f, color = OUTLINE))
+    drawCircle(color = color, radius = radius, center = Offset(cx, cy), style = Stroke(width = sizePx * 0.045f))
     // Specular
     highlightDot(cx - radius * 0.3f, cy - radius * 0.3f, radius * 0.2f, radius * 0.15f, 0.5f)
     // Simple marker: a short bar under the letter
