@@ -22,6 +22,11 @@ jobs:
     name: Android Test & Build APK
     runs-on: ubuntu-latest
 
+    env:
+      # Fork PRs cannot see repository secrets, so allow the debug-signing opt-in there.
+      # Tag builds (refs/tags/*) never set it: a release APK must be signed with the real key.
+      PWM_ALLOW_DEBUG_RELEASE_SIGNING: ${{ github.event_name == 'pull_request' && '1' || '' }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

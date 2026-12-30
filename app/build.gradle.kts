@@ -38,10 +38,22 @@ android {
         }
         release {
             val ksPath = System.getenv("ANDROID_KEYSTORE_FILE")
-            signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+            val ksConfigured = !ksPath.isNullOrBlank() && file(ksPath).exists()
+            signingConfig = if (ksConfigured) {
                 signingConfigs.getByName("release")
-            } else {
+            } else if (System.getenv("PWM_ALLOW_DEBUG_RELEASE_SIGNING") == "1") {
+                // Explicit opt-in for local/CI builds without a keystore. Never set this on tag builds:
+                // a debug-signed APK cannot be installed over a real release build.
+                logger.lifecycle(
+                    "WARNING: Building release APK with DEBUG signing (PWM_ALLOW_DEBUG_RELEASE_SIGNING=1)"
+                )
                 signingConfigs.getByName("debug")
+            } else {
+                throw GradleException(
+                    "Release APK signing is not configured. Provide ANDROID_KEYSTORE_FILE, " +
+                        "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD " +
+                        "(or PWM_ALLOW_DEBUG_RELEASE_SIGNING=1 for local builds only)."
+                )
             }
             isMinifyEnabled = false
             isShrinkResources = false

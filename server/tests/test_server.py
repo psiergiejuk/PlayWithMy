@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 
 import pytest
@@ -31,6 +32,16 @@ def auth_header(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def admin_post(client: TestClient, path: str, **kwargs):
+    """POST to an admin endpoint, attaching a CSRF token fetched from the /admin panel."""
+    html = client.get("/admin", auth=("admin", "secret")).text
+    match = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert match, "admin panel did not embed a CSRF token"
+    data = dict(kwargs.pop("data", None) or {})
+    data["csrf"] = match.group(1)
+    return client.post(path, data=data, auth=("admin", "secret"), **kwargs)
+
+
 def test_health(client: TestClient):
     resp = client.get("/health")
     assert resp.status_code == 200
@@ -53,11 +64,7 @@ def test_registration_requires_admin_approval_before_adding_friends(client: Test
     assert unauth_admin.status_code == 401
 
     # Admin approves Antek
-    approve = client.post(
-        f"/admin/users/{antek['user_id']}/approve",
-        auth=("admin", "secret"),
-        follow_redirects=False,
-    )
+    approve = admin_post(client, f"/admin/users/{antek['user_id']}/approve", follow_redirects=False)
     assert approve.status_code == 303
 
     me = client.get("/api/me", headers=auth_header(antek["auth_token"]))
@@ -70,8 +77,8 @@ def test_friends_by_exact_id_and_2_minute_invite_flow(client: TestClient):
     babcia = client.post("/api/register", json={"display_name": "Babcia Zosia"}).json()
 
     # Approve both via admin
-    client.post(f"/admin/users/{antek['user_id']}/approve", auth=("admin", "secret"))
-    client.post(f"/admin/users/{babcia['user_id']}/approve", auth=("admin", "secret"))
+    admin_post(client, f"/admin/users/{antek['user_id']}/approve")
+    admin_post(client, f"/admin/users/{babcia['user_id']}/approve")
 
     # Cannot invite someone who is not on friends list yet
     no_friend_invite = client.post(
@@ -138,8 +145,8 @@ def test_friends_by_exact_id_and_2_minute_invite_flow(client: TestClient):
 def test_expired_invite_cannot_be_accepted(client: TestClient):
     u1 = client.post("/api/register", json={"display_name": "Kasia"}).json()
     u2 = client.post("/api/register", json={"display_name": "Dziadek"}).json()
-    client.post(f"/admin/users/{u1['user_id']}/approve", auth=("admin", "secret"))
-    client.post(f"/admin/users/{u2['user_id']}/approve", auth=("admin", "secret"))
+    admin_post(client, f"/admin/users/{u1['user_id']}/approve")
+    admin_post(client, f"/admin/users/{u2['user_id']}/approve")
     client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
 
     invite = client.post(
@@ -167,8 +174,8 @@ def test_expired_invite_cannot_be_accepted(client: TestClient):
 def test_avatars_and_pending_chat_flags_and_chat_signaling(client: TestClient):
     u1 = client.post("/api/register", json={"display_name": "Mama"}).json()
     u2 = client.post("/api/register", json={"display_name": "Tomek"}).json()
-    client.post(f"/admin/users/{u1['user_id']}/approve", auth=("admin", "secret"))
-    client.post(f"/admin/users/{u2['user_id']}/approve", auth=("admin", "secret"))
+    admin_post(client, f"/admin/users/{u1['user_id']}/approve")
+    admin_post(client, f"/admin/users/{u2['user_id']}/approve")
     client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
 
     # Upload avatar for u1
@@ -227,7 +234,7 @@ def test_avatars_and_pending_chat_flags_and_chat_signaling(client: TestClient):
 
 def _create_approved_user(client: TestClient, name: str) -> dict:
     user = client.post("/api/register", json={"display_name": name}).json()
-    resp = client.post(f"/admin/users/{user['user_id']}/approve", auth=("admin", "secret"))
+    resp = admin_post(client, f"/admin/users/{user['user_id']}/approve")
     assert resp.status_code in (200, 303)
     return user
 
@@ -307,7 +314,7 @@ def test_admin_block_revokes_access_and_decline_invite_notifies_sender(client: T
     assert client.post(f"/api/invites/{inv['invite_id']}/accept", headers=auth_header(u2["auth_token"])).status_code == 409
 
     # Blocking user revokes API access
-    client.post(f"/admin/users/{u2['user_id']}/block", auth=("admin", "secret"))
+    admin_post(client, f"/admin/users/{u2['user_id']}/block")
     assert client.get("/api/me", headers=auth_header(u2["auth_token"])).status_code == 403
 
 
@@ -384,11 +391,7 @@ def test_admin_delete_user_removes_account_and_related_records(client: TestClien
     assert f'/admin/users/{u1["user_id"]}/delete' in admin_html
 
     # Delete u1 via admin panel
-    del_resp = client.post(
-        f'/admin/users/{u1["user_id"]}/delete',
-        auth=("admin", "secret"),
-        follow_redirects=False,
-    )
+    del_resp = admin_post(client, f'/admin/users/{u1["user_id"]}/delete', follow_redirects=False)
     assert del_resp.status_code == 303
 
     # Deleted user's token now gets 401
@@ -400,7 +403,7 @@ def test_admin_delete_user_removes_account_and_related_records(client: TestClien
     assert client.get("/api/invites/incoming", headers=auth_header(u2["auth_token"])).json() == []
 
     # Deleting nonexistent user returns 404
-    assert client.post("/admin/users/NOPE99/delete", auth=("admin", "secret")).status_code == 404
+    assert admin_post(client, "/admin/users/NOPE99/delete").status_code == 404
 
 
 def test_realtime_leave_signal_room_does_not_evict_newer_socket():
@@ -436,8 +439,8 @@ def test_admin_auth_rejects_wrong_credentials_and_unknown_users(client: TestClie
     assert client.post("/admin/users/ABC123/block", auth=("admin", "wrong")).status_code == 401
     assert client.post("/admin/users/ABC123/delete", auth=("admin", "wrong")).status_code == 401
     # Unknown users return 404 for valid admin
-    assert client.post("/admin/users/NOPE99/approve", auth=("admin", "secret")).status_code == 404
-    assert client.post("/admin/users/NOPE99/block", auth=("admin", "secret")).status_code == 404
+    assert admin_post(client, "/admin/users/NOPE99/approve").status_code == 404
+    assert admin_post(client, "/admin/users/NOPE99/block").status_code == 404
 
 
 def test_register_auth_and_profile_edge_cases(client: TestClient):
@@ -570,7 +573,7 @@ def test_server_extra_edge_branches(client: TestClient, tmp_path, monkeypatch):
         assert ws.receive_text() == "pong"
 
     # Block u2 -> u1 inviting blocked friend returns 404; /admin renders all statuses
-    client.post(f'/admin/users/{u2["user_id"]}/block', auth=("admin", "secret"))
+    admin_post(client, f'/admin/users/{u2["user_id"]}/block')
     assert client.post("/api/invites", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).status_code == 404
     client.post("/api/register", json={"display_name": "PendingAdminView"})
     admin_html = client.get("/admin", auth=("admin", "secret")).text
@@ -844,7 +847,7 @@ def test_server_hardening_cleanup_validation_and_ws_disconnect(client: TestClien
     assert client.post(f"/api/invites/{inv['invite_id']}/decline", headers=auth_header(u2["auth_token"])).status_code == 410
 
     # Block u2 -> notify & sync-request return 404
-    client.post(f"/admin/users/{u2['user_id']}/block", auth=("admin", "secret"))
+    admin_post(client, f"/admin/users/{u2['user_id']}/block")
     assert client.post("/api/chat/notify", headers=auth_header(u1["auth_token"]), json={"to_user_id": u2["user_id"]}).status_code == 404
     assert client.post("/api/chat/sync-request", headers=auth_header(u1["auth_token"]), json={"peer_user_id": u2["user_id"]}).status_code == 404
 

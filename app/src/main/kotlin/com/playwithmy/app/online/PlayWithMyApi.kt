@@ -295,7 +295,8 @@ class PlayWithMyApi(
         onClosed: () -> Unit = {}
     ): WebSocket {
         val req = Request.Builder()
-            .url("$wsBaseUrl/ws/user?token=$token")
+            .url("$wsBaseUrl/ws/user")
+            .header("Authorization", "Bearer $token")
             .build()
         return client.newWebSocket(
             req,
@@ -322,7 +323,7 @@ class PlayWithMyApi(
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
         onClosed: () -> Unit = {}
-    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/signal/$inviteId?token=$token", onSignal, onOpen, onClosed)
+    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/signal/$inviteId", token, onSignal, onOpen, onClosed)
 
     fun connectChatSignalSocket(
         token: String,
@@ -330,16 +331,18 @@ class PlayWithMyApi(
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
         onClosed: () -> Unit = {}
-    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/chat-signal/$roomId?token=$token", onSignal, onOpen, onClosed)
+    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/chat-signal/$roomId", token, onSignal, onOpen, onClosed)
 
     private fun connectRawSignalSocket(
         url: String,
+        token: String,
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
         onClosed: () -> Unit = {}
     ): WebSocket {
         val req = Request.Builder()
             .url(url)
+            .header("Authorization", "Bearer $token")
             .build()
         return client.newWebSocket(
             req,

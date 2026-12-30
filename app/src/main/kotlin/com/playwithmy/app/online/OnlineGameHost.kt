@@ -163,6 +163,14 @@ private fun OnlineFourGame(
     var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
     val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
 
+    /** Gracz, którego ruchy oczekujemy od drugiej strony (do walidacji przychodzących ruchów). */
+    val peerPlayer = when (activeGame.mode) {
+        OnlinePlayMode.VS_FRIEND ->
+            if (activeGame.isHost) com.fouronly.core.Player.PLAYER_2 else com.fouronly.core.Player.PLAYER_1
+        else ->
+            if (activeGame.isHost) com.fouronly.core.Player.PLAYER_1 else com.fouronly.core.Player.PLAYER_2
+    }
+
     LaunchedEffect(state.isGameOver) {
         if (state.isGameOver && !recordedGameOver) {
             recordedGameOver = true
@@ -223,7 +231,8 @@ private fun OnlineFourGame(
             when (msg.optString("type")) {
                 "four_drop" -> {
                     val col = msg.optInt("col", -1)
-                    if (col >= 0 && controller.playColumn(col)) {
+                    // Zastrzegamy przed wstawianiem ruchów w cudzą kolejkę (host może mieć wstęp do gry gościa).
+                    if (col >= 0 && state.currentPlayer == peerPlayer && controller.playColumn(col)) {
                         state = controller.state
                         triggerHostAiIfNeeded()
                     }
@@ -310,6 +319,14 @@ private fun OnlineCheckersGame(
     var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
     val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
 
+    /** Gracz, którego ruchy oczekujemy od drugiej strony (do walidacji przychodzących ruchów). */
+    val peerPlayer = when (activeGame.mode) {
+        OnlinePlayMode.VS_FRIEND ->
+            if (activeGame.isHost) com.checkersonly.core.Player.BLACK else com.checkersonly.core.Player.WHITE
+        else ->
+            if (activeGame.isHost) com.checkersonly.core.Player.WHITE else com.checkersonly.core.Player.BLACK
+    }
+
     LaunchedEffect(state.isGameOver) {
         if (state.isGameOver && !recordedGameOver) {
             recordedGameOver = true
@@ -374,6 +391,8 @@ private fun OnlineCheckersGame(
         onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "checkers_move" -> {
+                    // Zastrzegamy przed wstawianiem ruchów w cudzą kolejkę (host może mieć wstęp do gry gościa).
+                    if (state.currentPlayer != peerPlayer) return@collect
                     val from = com.checkersonly.core.Pos(msg.getInt("fr"), msg.getInt("fc"))
                     val to = com.checkersonly.core.Pos(msg.getInt("tr"), msg.getInt("tc"))
                     controller.onSquareTapped(from)
@@ -743,18 +762,20 @@ private fun OnlineJumpGame(
                     if (engine.status == com.jumponly.core.GameStatus.VICTORY) engine.restartFromBeginning()
                     else engine.restartRun()
                 } else {
-                    onlineViewModel.sendP2pGameMessage(JSONObject().put("type", "jump_reset"))
+                    // Discrete control message: MUST go over the reliable channel,
+                    // otherwise a lost packet leaves host and guest permanently out of sync.
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_reset"))
                 }
             },
             onNextLevel = {
                 if (isHost) engine.nextLevel()
-                else onlineViewModel.sendP2pGameMessage(JSONObject().put("type", "jump_next"))
+                else onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_next"))
             },
             onTeleportToPartner = {
                 if (isHost) {
                     engine.teleportToPartner(1)
                 } else {
-                    onlineViewModel.sendP2pGameMessage(JSONObject().put("type", "jump_tp").put("id", 2))
+                    onlineViewModel.sendP2pMessage(JSONObject().put("type", "jump_tp").put("id", 2))
                 }
             },
             onLocalInputChanged = { input ->
@@ -1494,12 +1515,21 @@ private fun OnlineTicTacToeGame(
         }
     }
 
+    /** Znak, którego ruchy oczekujemy od drugiej strony (do walidacji przychodzących ruchów). */
+    val peerMark = when (activeGame.mode) {
+        OnlinePlayMode.VS_FRIEND ->
+            if (activeGame.isHost) com.tictactoeonly.app.ui.TttMark.O else com.tictactoeonly.app.ui.TttMark.X
+        else ->
+            if (activeGame.isHost) com.tictactoeonly.app.ui.TttMark.X else com.tictactoeonly.app.ui.TttMark.O
+    }
+
     LaunchedEffect(activeGame) {
         onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "ttt_move" -> {
                     val idx = msg.optInt("idx", -1)
-                    if (idx in 0..8 && controller.playCell(idx)) {
+                    // Zastrzegamy przed wstawianiem ruchów w cudzą kolejkę (host może mieć wstęp do gry gościa).
+                    if (idx in 0..8 && state.currentTurn == peerMark && controller.playCell(idx)) {
                         state = controller.state
                         triggerHostAiIfNeeded()
                     }
@@ -1627,6 +1657,8 @@ private fun OnlineBattleshipGame(
                     maybeStartOnlineBattle()
                 }
                 "bs_shot" -> {
+                    // Strzał od znajomych wpływa tylko w ich kolejce — zabezpieczenie przed wstawianiem strzałów w cudzą turę.
+                    if (state.isPlayerTurn) return@collect
                     val pos = com.battleshiponly.app.ui.BsPos(msg.optInt("r", -1), msg.optInt("c", -1))
                     val res = state.playerBoard.receiveShot(pos) ?: return@collect
                     val (nextPlayerBoard, outcome) = res
@@ -1665,6 +1697,8 @@ private fun OnlineBattleshipGame(
                     )
                 }
                 "bs_result" -> {
+                    // Aktywujemy wynik tylko dla własnego wystrzału, którego czekającego potwierdzenia.
+                    if (!awaitingShotAck) return@collect
                     awaitingShotAck = false
                     val pos = com.battleshiponly.app.ui.BsPos(msg.optInt("r", -1), msg.optInt("c", -1))
                     val hit = msg.optBoolean("hit", false)
