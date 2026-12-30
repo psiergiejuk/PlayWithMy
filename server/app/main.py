@@ -6,7 +6,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
@@ -789,11 +789,20 @@ async def request_chat_sync(
 # --- WebSockets: User Presence & WebRTC P2P Signaling ---
 
 
+def _ws_token(ws: WebSocket, query_token: str | None) -> str | None:
+    """Token from the Authorization header (preferred); query param kept as fallback
+    for older clients that still put it in the URL."""
+    auth = ws.headers.get("authorization", "")
+    if auth.startswith("Bearer "):
+        return auth.removeprefix("Bearer ").strip()
+    return query_token
+
+
 @app.websocket("/ws/user")
-async def user_websocket(ws: WebSocket, token: str = Query(...)):
+async def user_websocket(ws: WebSocket, token: str | None = Query(default=None)):
     db = SessionLocal()
     try:
-        user = db.query(User).filter(User.auth_token == token, User.status == "APPROVED").first()
+        user = db.query(User).filter(User.auth_token == _ws_token(ws, token), User.status == "APPROVED").first()
         if user is None:
             await ws.close(code=4401)
             return
@@ -819,11 +828,11 @@ async def user_websocket(ws: WebSocket, token: str = Query(...)):
 
 
 @app.websocket("/ws/signal/{invite_id}")
-async def webrtc_signaling(ws: WebSocket, invite_id: str, token: str = Query(...)):
+async def webrtc_signaling(ws: WebSocket, invite_id: str, token: str | None = Query(default=None)):
     """Relays WebRTC SDP offer/answer and ICE candidates ONLY between the 2 matched users."""
     db = SessionLocal()
     try:
-        user = db.query(User).filter(User.auth_token == token, User.status == "APPROVED").first()
+        user = db.query(User).filter(User.auth_token == _ws_token(ws, token), User.status == "APPROVED").first()
         invite = db.get(Invite, invite_id)
         if (
             user is None
@@ -855,7 +864,7 @@ async def webrtc_signaling(ws: WebSocket, invite_id: str, token: str = Query(...
 
 
 @app.websocket("/ws/chat-signal/{room_id}")
-async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(...)):
+async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str | None = Query(default=None)):
     """Relays WebRTC SDP/ICE for silent P2P chat & media sync between two approved friends."""
     parts = room_id.split(":")
     if len(parts) != 3 or parts[0] != "chat":
@@ -869,7 +878,7 @@ async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(
 
     db = SessionLocal()
     try:
-        user = db.query(User).filter(User.auth_token == token, User.status == "APPROVED").first()
+        user = db.query(User).filter(User.auth_token == _ws_token(ws, token), User.status == "APPROVED").first()
         if user is None or user.id not in (peer_a, peer_b):
             await ws.close(code=4403)
             return
@@ -905,6 +914,24 @@ async def webrtc_chat_signaling(ws: WebSocket, room_id: str, token: str = Query(
 
 # --- Admin Panel (HTTP Basic Auth) ---
 
+# Single-use-ish CSRF tokens issued with the admin panel (protects the POST forms
+# against cross-site request forgery, which plain Basic Auth does not cover).
+_admin_csrf_tokens: set[str] = set()
+
+
+def _issue_admin_csrf() -> str:
+    token = secrets.token_urlsafe(32)
+    _admin_csrf_tokens.add(token)
+    # Bound memory: keep only the most recent tokens.
+    if len(_admin_csrf_tokens) > 500:
+        _admin_csrf_tokens.clear()
+        _admin_csrf_tokens.add(token)
+    return token
+
+
+def _valid_admin_csrf(token: str) -> bool:
+    return token in _admin_csrf_tokens
+
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_panel(
@@ -912,6 +939,7 @@ def admin_panel(
     db: Session = Depends(get_db),
 ):
     users = db.query(User).order_by(User.created_at.desc()).all()
+    csrf_field = f'<input type="hidden" name="csrf" value="{_issue_admin_csrf()}">'
     rows_html = []
     for u in users:
         safe_name = html.escape(u.display_name)
@@ -925,18 +953,21 @@ def admin_panel(
         if u.status != "APPROVED":
             actions += (
                 f'<form method="post" action="/admin/users/{safe_id}/approve" style="display:inline">'
+                f"{csrf_field}"
                 f'<button style="background:#16a34a;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">Zatwierdź</button>'
                 f"</form> "
             )
         if u.status != "BLOCKED":
             actions += (
                 f'<form method="post" action="/admin/users/{safe_id}/block" style="display:inline">'
+                f"{csrf_field}"
                 f'<button style="background:#f59e0b;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">Zablokuj</button>'
                 f"</form> "
             )
         actions += (
             f'<form method="post" action="/admin/users/{safe_id}/delete" style="display:inline" '
             f'onsubmit="return confirm(\'Usunąć trwale konto {safe_id} ({safe_name})?\')">'
+            f"{csrf_field}"
             f'<button style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">Usuń</button>'
             f"</form>"
         )
@@ -963,9 +994,10 @@ def admin_panel(
     th {{ background: #f1f5f9; }}
   </style>
 </head>
-<body>
+  <body>
   <h1>PlayWithMy — Panel Admina</h1>
   <p>Zatwierdzaj wyłącznie zaufanych członków rodziny i znajomych.</p>
+  {csrf_field}
   <table>
     <thead>
       <tr><th>ID</th><th>Nazwa</th><th>Status</th><th>Data rejestracji</th><th>Akcje</th></tr>
@@ -982,9 +1014,12 @@ def admin_panel(
 @app.post("/admin/users/{user_id}/approve")
 def admin_approve_user(
     user_id: str,
+    csrf: str = Form(...),
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    if not _valid_admin_csrf(csrf):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
     user = db.get(User, user_id.strip().upper())
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -996,9 +1031,12 @@ def admin_approve_user(
 @app.post("/admin/users/{user_id}/block")
 async def admin_block_user(
     user_id: str,
+    csrf: str = Form(...),
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    if not _valid_admin_csrf(csrf):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
     uid = user_id.strip().upper()
     user = db.get(User, uid)
     if user is None:
@@ -1013,9 +1051,12 @@ async def admin_block_user(
 @app.post("/admin/users/{user_id}/delete")
 async def admin_delete_user(
     user_id: str,
+    csrf: str = Form(...),
     _admin: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    if not _valid_admin_csrf(csrf):
+        raise HTTPException(status_code=403, detail="Invalid CSRF token")
     uid = user_id.strip().upper()
     user = db.get(User, uid)
     if user is None:

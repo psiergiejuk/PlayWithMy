@@ -45,6 +45,13 @@ class AppUpdater(private val context: Context) {
 
         /** Katalog w cache, wystawiony przez FileProvider w file_paths.xml. */
         private const val UPDATE_DIR = "updates"
+
+        /** Hostów, z których dopiero pobieramy APK z GitHub Releases. */
+        private val DOWNLOAD_HOSTS = setOf(
+            "objects.githubusercontent.com",
+            "github.com",
+            "codeload.github.com"
+        )
     }
 
     private val http: OkHttpClient = OkHttpClient.Builder()
@@ -118,6 +125,14 @@ class AppUpdater(private val context: Context) {
     suspend fun download(info: UpdateInfo, onProgress: (Int) -> Unit = {}): File? =
         withContext(Dispatchers.IO) {
             runCatching {
+                // Bezpieczeństwo: pobieramy APK tylko z dozwolonych GitHub hostów,
+                // żeby przekierowanie (redirect) nie mogło wysłać APK na złośliwy serwer.
+                val uri = Uri.parse(info.apkUrl)
+                if (DOWNLOAD_HOSTS.none { it.equals(uri.host, ignoreCase = true) }) {
+                    Log.w(TAG, "APK download URL has unexpected host: ${uri.host}")
+                    return@withContext null
+                }
+
                 val dir = File(context.cacheDir, UPDATE_DIR).apply { mkdirs() }
                 // czyścimy stare pliki, żeby cache nie puchł
                 dir.listFiles()?.forEach { runCatching { it.delete() } }
