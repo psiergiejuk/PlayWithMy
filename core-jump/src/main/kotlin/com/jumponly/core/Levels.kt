@@ -914,7 +914,8 @@ object Levels {
                     PipeSpec(entryCol = 33, exitCol = 2, kind = PipeKind.RETURN_TO_SURFACE),
                     PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
                 )
-            ),
+            )
+        ),
         // 17-1: Icy Hills (ICE)
         level(
             index = 17,
