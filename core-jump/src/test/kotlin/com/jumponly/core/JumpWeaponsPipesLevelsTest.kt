@@ -9,7 +9,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /**
- * Nowe mechaniki: dłuższe plansze, rury (bonus w przód / kara w tył) i cztery bronie.
+ * New mechanics: longer boards, pipes (bonus forward / penalty backward) and four weapons.
  */
 class JumpWeaponsPipesLevelsTest {
 
@@ -31,7 +31,7 @@ class JumpWeaponsPipesLevelsTest {
             assertTrue(lvl.rows.all { it.length == lvl.width }, "Level ${lvl.code} rows out of sync")
         }
         val total = Levels.ALL.sumOf { it.width }
-        assertTrue(total >= 16 * 124, "total width $total is smaller than expected after widening")
+        assertTrue(total >= 26 * 124, "total width $total is smaller than expected after widening")
     }
 
     @Test
@@ -41,7 +41,7 @@ class JumpWeaponsPipesLevelsTest {
             assertTrue(lvl.pipes.isNotEmpty(), "Level ${lvl.code} should contain at least one pipe")
 
             for (pipe in lvl.pipes) {
-                // wejście: nad kolumną gardzieli musi być kafel PIPE_TL/TR, a nad nim pusto
+                // entry: above the mouth column there must be a PIPE_TL/TR tile, and empty above it
                 val mouthRow = (0 until lvl.height).firstOrNull { r ->
                     grid[r][pipe.entryCol] == TileType.PIPE_TL || grid[r][pipe.entryCol + 1] == TileType.PIPE_TR
                 }
@@ -49,7 +49,7 @@ class JumpWeaponsPipesLevelsTest {
                 val row = mouthRow!!
                 assertTrue(!grid[row - 1][pipe.entryCol].solid, "Level ${lvl.code}: pipe mouth is covered")
 
-                // wyjście: musi być grunt i dwie wolne komórki nad nim
+                // exit: there must be ground and two free cells above it
                 val groundRow = (lvl.height - 1 downTo 1).firstOrNull { r ->
                     grid[r][pipe.exitCol].solid && !grid[r - 1][pipe.exitCol].solid
                 }
@@ -58,7 +58,7 @@ class JumpWeaponsPipesLevelsTest {
                 assertTrue(!grid[g - 1][pipe.exitCol + 1].solid, "Level ${lvl.code}: pipe exit is walled off")
                 assertTrue(!grid[g - 2][pipe.exitCol].solid, "Level ${lvl.code}: pipe exit has no headroom")
 
-                if (pipe.kind == PipeKind.BONUS_FORWARD) {
+                if (pipe.kind == PipeKind.POSITIVE_FULL) {
                     assertTrue(pipe.exitCol > pipe.entryCol, "Level ${lvl.code}: bonus pipe must lead forward")
                 } else {
                     assertTrue(pipe.exitCol < pipe.entryCol, "Level ${lvl.code}: penalty pipe must lead backward")
@@ -67,11 +67,11 @@ class JumpWeaponsPipesLevelsTest {
 
             val flat = lvl.rows.joinToString("")
             assertTrue(
-                flat.any { it == '1' || it == '3' || it == '4' },
+                flat.any { it == '1' || it == '3' || it == '4' || it == 'm' },
                 "Level ${lvl.code} should offer a weapon pickup"
             )
 
-            // świat pod spodem
+            // the world below
             val inner = lvl.innerWorld
             assertNotNull(inner, "Level ${lvl.code} should have an underground world")
             val innerRows = inner!!.rows
@@ -111,7 +111,7 @@ class JumpWeaponsPipesLevelsTest {
     fun bonusPipeLeadsIntoUndergroundWorld() {
         val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
         val surfaceWidth = engine.level.width
-        val pipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        val pipe = engine.level.pipes.first { it.kind == PipeKind.POSITIVE_FULL }
         putPlayerOnPipe(engine, pipe.entryCol)
 
         stepFor(engine, 0.2f, PlayerInput(down = true))
@@ -132,7 +132,7 @@ class JumpWeaponsPipesLevelsTest {
     @Test
     fun returnPipeBringsPlayerBackToTheSurface() {
         val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
-        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.POSITIVE_FULL }
         putPlayerOnPipe(engine, surfacePipe.entryCol)
         stepFor(engine, 0.2f, PlayerInput(down = true))
         stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
@@ -152,7 +152,7 @@ class JumpWeaponsPipesLevelsTest {
     @Test
     fun wrongPipeLoopsBackToUndergroundEntrance() {
         val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
-        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.POSITIVE_FULL }
         putPlayerOnPipe(engine, surfacePipe.entryCol)
         stepFor(engine, 0.2f, PlayerInput(down = true))
         stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
@@ -171,7 +171,7 @@ class JumpWeaponsPipesLevelsTest {
     @Test
     fun dyingUndergroundReturnsToTheSurfaceWithGrace() {
         val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
-        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        val surfacePipe = engine.level.pipes.first { it.kind == PipeKind.POSITIVE_FULL }
         putPlayerOnPipe(engine, surfacePipe.entryCol)
         stepFor(engine, 0.2f, PlayerInput(down = true))
         stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
@@ -187,13 +187,14 @@ class JumpWeaponsPipesLevelsTest {
     }
 
     @Test
-    fun penaltyPipeSendsPlayerBackwardsWithoutReward() {
+    fun penaltyPipeSendsPlayerBackwardsAndDrainsTime() {
         val engine = JumpEngine(initialLevelIndex = 2, mode = GameMode.SOLO)
-        val pipe = engine.level.pipes.first { it.kind == PipeKind.PENALTY_BACKWARD }
+        val pipe = engine.level.pipes.first { it.kind == PipeKind.NEGATIVE_EMPTY }
         putPlayerOnPipe(engine, pipe.entryCol)
 
         val coinsBefore = engine.coins
         val scoreBefore = engine.score
+        val timeBefore = engine.timeLeft
 
         stepFor(engine, 0.2f, PlayerInput(down = true))
         stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
@@ -202,6 +203,10 @@ class JumpWeaponsPipesLevelsTest {
         assertTrue(p.x < pipe.entryCol - 2f, "penalty pipe should move the player backwards, x=${p.x}")
         assertEquals(coinsBefore, engine.coins, "penalty pipe must not pay coins")
         assertEquals(scoreBefore, engine.score, "penalty pipe must not pay score")
+        assertTrue(
+            engine.timeLeft <= timeBefore - JumpEngine.NEGATIVE_PIPE_TIME_PENALTY_SEC + 0.01f,
+            "penalty pipe must drain time: before=${timeBefore} after=${engine.timeLeft}"
+        )
     }
 
     @Test
@@ -316,7 +321,7 @@ class JumpWeaponsPipesLevelsTest {
     fun coopGuestFollowsHostIntoTheUnderground() {
         val host = JumpEngine(initialLevelIndex = 1, mode = GameMode.COOP_ONLINE)
         repeat(5) { host.step(dt, PlayerInput.IDLE, PlayerInput.IDLE) }
-        val pipe = host.level.pipes.first { it.kind == PipeKind.BONUS_FORWARD }
+        val pipe = host.level.pipes.first { it.kind == PipeKind.POSITIVE_FULL }
         val p = host.players.first()
         var mouth = -1
         for (r in 0 until host.level.height) if (host.tiles[r][pipe.entryCol] == TileType.PIPE_TL) { mouth = r; break }
@@ -373,6 +378,123 @@ class JumpWeaponsPipesLevelsTest {
         }
     }
 
+    // ---------------- new mechanics: ice slide, super jump, buster-cannon ----------------
+
+    @Test
+    fun positivePipePaysCoinsAndScore() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val pipe = engine.level.pipes.first { it.kind == PipeKind.POSITIVE_FULL }
+        putPlayerOnPipe(engine, pipe.entryCol)
+
+        val coinsBefore = engine.coins
+        val scoreBefore = engine.score
+
+        stepFor(engine, 0.2f, PlayerInput(down = true))
+        stepFor(engine, JumpEngine.PIPE_TRAVEL_TIME + 0.2f)
+
+        assertTrue(
+            engine.coins >= coinsBefore + JumpEngine.POSITIVE_PIPE_COINS,
+            "positive pipe should pay coins: before=${coinsBefore} after=${engine.coins}"
+        )
+        assertTrue(
+            engine.score >= scoreBefore + JumpEngine.POSITIVE_PIPE_SCORE,
+            "positive pipe should pay score"
+        )
+    }
+
+    @Test
+    fun iceTileSlidesPlayerForward() {
+        // Ice levels (17) have an ice field — the player slides after moving across it.
+        val engine = JumpEngine(initialLevelIndex = 17, mode = GameMode.SOLO)
+        val p = engine.players.first()
+        val ice = findTile(engine, TileType.ICE)
+        assertNotNull(ice, "level 17 should contain ice tiles")
+        val iceRow = ice!!.first
+        val iceCol = ice.second
+        // Place the player standing directly on top of the ice surface.
+        p.x = iceCol.toFloat()
+        p.y = (iceRow - p.height).coerceAtLeast(0f)
+        p.vx = JumpEngine.ICE_SLIDE_SPEED
+        p.vy = 0f
+        p.onGround = true
+        repeat(3) { engine.step(dt, PlayerInput.IDLE) }
+        // Without input, the slide should keep the speed (bounded by the slide speed).
+        assertTrue(
+            p.vx > 3f,
+            "player should keep sliding on ice, vx=${p.vx}"
+        )
+    }
+
+    @Test
+    fun superJumpItemGivesHigherJump() {
+        val engine = JumpEngine(initialLevelIndex = 17, mode = GameMode.SOLO)
+        val p = engine.players.first()
+        // Remove ice influence: place the player on regular ground (row 12).
+        p.x = 2f
+        p.y = 11.1f
+        p.vx = 0f
+        p.vy = 0f
+        p.onGround = true
+        p.superJumpTimer = 0f
+        repeat(3) { engine.step(dt, PlayerInput.IDLE) }
+
+        // Normal jump.
+        engine.step(dt, PlayerInput(jumpHeld = true))
+        val normalVy = p.vy
+        repeat(20) { engine.step(dt, PlayerInput.IDLE) }
+        p.onGround = true
+        p.vy = 0f
+
+        // Super jump.
+        p.superJumpTimer = JumpEngine.SUPER_JUMP_DURATION
+        engine.step(dt, PlayerInput(jumpHeld = true))
+        val superVy = p.vy
+
+        assertTrue(
+            superVy < normalVy,
+            "super jump should be higher (more negative vy): normal=$normalVy super=$superVy"
+        )
+    }
+
+    @Test
+    fun megaWeaponFiresAndHitsBossTwice() {
+        val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
+        val p = engine.players.first()
+        // Let the player settle on the ground first.
+        repeat(5) { engine.step(dt, PlayerInput.IDLE) }
+        p.weapon = WeaponKind.MEGA
+        p.fireCooldown = 0f
+        engine.step(dt, PlayerInput(firePressed = true))
+        val shots = engine.fireballs.filter { !it.fromBoss && it.kind == WeaponKind.MEGA }
+        assertEquals(1, shots.size, "mega should fire a single buster shot")
+
+        // Place a boss overlapping the fireball path right in front of the player.
+        val boss = EnemyEntity(
+            id = 999, kind = EnemyKind.FOREST_GOLEM,
+            x = p.x + 0.5f, y = p.y, vx = 0f
+        )
+        engine.enemies += boss
+        val hpBefore = boss.hp
+        // Step enough times for the fireball to collide with the boss.
+        repeat(5) { engine.step(dt, PlayerInput.IDLE) }
+        // MEGA hits the boss twice — hp drops by 2.
+        assertEquals(hpBefore - 2, boss.hp, "mega should hit boss twice")
+    }
+
+    @Test
+    fun newBossesHaveHigherHp() {
+        assertTrue(EnemyKind.FOREST_GOLEM.maxHp > EnemyKind.SHADOW_BOSS.maxHp)
+        assertTrue(EnemyKind.VOLCANO_KING.maxHp > EnemyKind.FOREST_GOLEM.maxHp)
+        assertTrue(EnemyKind.FOREST_GOLEM.isBoss)
+        assertTrue(EnemyKind.VOLCANO_KING.isBoss)
+    }
+
+    @Test
+    fun levelsNowCountTwentySix() {
+        assertEquals(26, Levels.ALL.size, "should have 26 levels after the extension")
+        assertEquals(26, Levels.ALL.last().index)
+    }
+
     // ---------------- pomocnicze ----------------
 
     private fun putPlayerOnPipe(engine: JumpEngine, entryCol: Int) {
@@ -391,7 +513,7 @@ class JumpWeaponsPipesLevelsTest {
         p.vx = 0f
         p.vy = 0f
         p.onGround = true
-        // upewnij się, że gracz stoi stabilnie na gardzieli
+        // make sure the player stands steadily on the mouth
         repeat(4) { engine.step(dt, PlayerInput.IDLE) }
     }
 

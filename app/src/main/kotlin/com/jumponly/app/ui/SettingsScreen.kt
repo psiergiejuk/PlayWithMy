@@ -115,7 +115,7 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Sposób sterowania: drążek albo 4 stałe przyciski
+            // Control method: stick or 4 fixed buttons
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = palette.surface,

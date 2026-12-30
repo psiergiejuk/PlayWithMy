@@ -7,10 +7,10 @@ import org.junit.jupiter.api.Test
 import kotlin.math.floor
 
 /**
- * Os Y sterowania (wirtualny joystick / D-pad „w dół") oraz zeskok z platform one-way.
+ * The control Y axis (virtual joystick / D-pad "down") and dropping through one-way platforms.
  *
- * „W dół" ma dwa zastosowania: zeskok z chmurnej/platformy co-op (już działa) i wejście do rury
- * (kolejna faza), dlatego protokół wejścia rozszerzono o szósty znak — zgodnie wstecz.
+ * "Down" has two uses: dropping through a cloud/co-op platform (already works) and entering a pipe
+ * (next phase), so the input protocol was extended with a sixth symbol — backward compatible.
  */
 class JumpInputAndDropThroughTest {
 
@@ -31,7 +31,7 @@ class JumpInputAndDropThroughTest {
 
     @Test
     fun legacyFiveCharacterInputStillDecodes() {
-        // Starsi rozmówcy P2P (v1.9.2 i wcześniej) wysyłają 5 znaków — nie mogą wysadzić dekodera.
+        // Older P2P peers (v1.9.2 and earlier) send 5 symbols — they must not crash the decoder.
         val decoded = PlayerInput.decode("10110")
         assertTrue(decoded.left)
         assertFalse(decoded.right)
@@ -50,7 +50,7 @@ class JumpInputAndDropThroughTest {
         val engine = JumpEngine(initialLevelIndex = levelIndex, mode = GameMode.SOLO)
         val p = engine.players.first()
 
-        // Postaw gracza na platformie i pozwól mu się ustatkować.
+        // Place the player on a platform and let them settle.
         p.x = col.toFloat() + 0.1f
         p.y = row - p.height
         repeat(6) { engine.step(dt, PlayerInput.IDLE) }
@@ -58,11 +58,11 @@ class JumpInputAndDropThroughTest {
         assertEquals(row.toFloat(), floor(p.y + p.height + 0.05f), "player should stand on the platform")
         assertTrue(p.onGround, "player should rest on the one-way platform")
 
-        // Bez „w dół" nic się nie dzieje.
+        // Without "down" nothing happens.
         repeat(10) { engine.step(dt, PlayerInput.IDLE) }
         assertEquals(row.toFloat(), floor(p.y + p.height + 0.05f), "without down the platform must hold")
 
-        // Z „w dół" gracz przelatuje przez platformę.
+        // With "down" the player passes through the platform.
         repeat(4) { engine.step(dt, PlayerInput(down = true)) }
         assertTrue(p.dropThroughTimer > 0f || p.y + p.height > row + 0.3f, "down should start a drop-through")
         repeat(20) { engine.step(dt, PlayerInput.IDLE) }
@@ -96,7 +96,7 @@ class JumpInputAndDropThroughTest {
                     if (!here.oneWay || !right.oneWay) continue
                     if (r + 1 >= level.height) continue
                     if (!grid[r + 1][c].solid || !grid[r + 1][c + 1].solid) continue
-                    // potrzebny zapas miejsca nad platformą, żeby gracz się zmieścił
+                    // need headroom above the platform so the player fits
                     if (r - 1 < 0 || grid[r - 1][c].solid) continue
                     if (c < 2) continue
                     return Triple(level.index, r, c)

@@ -20,15 +20,15 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.hypot
 
 /**
- * Wirtualny drążek (jak w PUBG): okrągła baza + gałka, którą przeciągasz palcem.
+ * Virtual stick (like in PUBG): a round base + knob that you drag with a finger.
  *
- * - Wektor wyjściowy jest znormalizowany: `x`/`y` w zakresie -1..1, gdzie 1 = maksymalne wychylenie.
- * - Baza „podąża" za palcem, gdy przeciągniesz poza promień (jak w PUBG), i wraca na miejsce po puszczeniu.
- * - Martwa strefa w środku, żeby przypadkowe drgnięcie palca nie ruszało gracza.
- * - Obsługuje wielodotyk niezależnie od przycisków akcji (każdy ma własny `pointerInput`).
+ * - The output vector is normalized: `x`/`y` in the range -1..1, where 1 = maximum deflection.
+ * - The base "follows" the finger when you drag beyond the radius (like in PUBG), and returns on release.
+ * - A dead zone in the middle, so an accidental finger jitter does not move the player.
+ * - Supports multi-touch independently of the action buttons (each has its own `pointerInput`).
  *
- * UWAGA: sam drążek nie wie nic o grze — [onVectorChange] dostaje surowy wektor,
- * a mapowanie na `PlayerInput` (lewo/prawo/bieg/w dół) robi `GameScreen`.
+ * NOTE: the stick itself knows nothing about the game — [onVectorChange] gets the raw vector,
+ * and mapping to `PlayerInput` (left/right/run/down) is done by `GameScreen`.
  */
 @Composable
 fun VirtualJoystick(
@@ -75,7 +75,7 @@ fun VirtualJoystick(
                         var delta = change.position - baseCenter
                         val distance = hypot(delta.x, delta.y)
                         if (distance > travelPx && distance > 0f) {
-                            // Baza przesuwa się w stronę palca — dzięki temu palec „nie ucieka" z gałki.
+                            // The base moves toward the finger — so the finger "does not escape" the knob.
                             val overflow = distance - travelPx
                             val shift = Offset(delta.x / distance * overflow, delta.y / distance * overflow)
                             baseOffset = (baseOffset + shift / 2f).let { next ->
@@ -117,7 +117,7 @@ fun VirtualJoystick(
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
             )
-            // delikatny pierścień zakresu wychylenia
+            // a subtle deflection-range ring
             drawCircle(
                 color = accent.copy(alpha = if (active) 0.28f else 0.14f),
                 radius = baseRadius - knobRadius,
@@ -125,7 +125,7 @@ fun VirtualJoystick(
                 style = Stroke(width = 1.dp.toPx())
             )
 
-            // znaczniki kierunków
+            // direction markers
             val tick = baseRadius * 0.13f
             val tickColor = Color.White.copy(alpha = 0.22f)
             drawCircle(tickColor, radius = tick, center = center + Offset(0f, -(baseRadius - tick * 1.8f)))

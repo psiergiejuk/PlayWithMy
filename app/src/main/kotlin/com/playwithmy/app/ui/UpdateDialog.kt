@@ -31,8 +31,8 @@ sealed interface UpdateUiState {
 }
 
 /**
- * Okno „nowa wersja jest dostępna": pokazuje numer wersji, fragment opisu wydania i pozwala
- * pobrać APK oraz uruchomić systemowy instalator.
+ * "A new version is available" window: shows the version number, a release-notes fragment and lets
+ * download the APK and run the system installer.
  */
 @Composable
 fun UpdateDialog(

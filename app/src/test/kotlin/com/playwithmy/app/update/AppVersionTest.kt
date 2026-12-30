@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Porównywanie wersji dla auto-update — musi być odporne na "v", "2.0" i sufiksy typu "-beta1". */
+/** Version comparison for auto-update — must be robust to "v", "2.0" and suffixes like "-beta1". */
 class AppVersionTest {
 
     @Test

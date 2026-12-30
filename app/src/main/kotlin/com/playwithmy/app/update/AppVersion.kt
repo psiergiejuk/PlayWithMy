@@ -1,16 +1,16 @@
 package com.playwithmy.app.update
 
 /**
- * Porównywanie wersji w stylu `2.0.0` / `v2.0.0` / `2.0.0-beta1`.
- * Wydzielone od Androida, żeby dało się to testować jednostkowo.
+ * Version comparison in the style of `2.0.0` / `v2.0.0` / `2.0.0-beta1`.
+ * Extracted from Android so it can be unit-tested.
  */
 object AppVersion {
 
-    /** Zamienia "v2.0.0" / "2.0.0" / "v2.0" na listę liczb [2, 0, 0]. */
+    /** Converts "v2.0.0" / "2.0.0" / "v2.0" to the list of numbers [2, 0, 0]. */
     fun parse(raw: String?): List<Int> {
         if (raw.isNullOrBlank()) return emptyList()
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
-        // bierzemy tylko wiodący fragment numeryczny (2.0.0 z 2.0.0-beta1)
+        // we take only the leading numeric fragment (2.0.0 from 2.0.0-beta1)
         val numeric = cleaned.takeWhile { it.isDigit() || it == '.' }
         if (numeric.isBlank()) return emptyList()
         return numeric.split('.').mapNotNull { part ->
@@ -18,7 +18,7 @@ object AppVersion {
         }
     }
 
-    /** true, gdy [remote] jest nowsza niż [current]. Porównanie po segmentach, brakujące = 0. */
+    /** true when [remote] is newer than [current]. Segment-by-segment comparison, missing = 0. */
     fun isNewer(remote: String?, current: String?): Boolean {
         val r = parse(remote)
         val c = parse(current)
@@ -33,7 +33,7 @@ object AppVersion {
         return false
     }
 
-    /** "v2.0.0" -> "2.0.0" (dla wyświetlania). */
+    /** "v2.0.0" -> "2.0.0" (for display). */
     fun pretty(raw: String?): String =
         (raw ?: "").trim().removePrefix("v").removePrefix("V").ifBlank { "?" }
 }

@@ -83,8 +83,8 @@ class WebRtcP2pManager(
     private var dataChannel: DataChannel? = null
 
     /**
-     * Osobny, NIEZAWODNY (bez retransmisji) i nieuporządkowany kanał tylko dla rozgrywki.
-     * Dzięki temu zgubiony pakiet nie blokuje kolejki (head-of-line) i czat/pliki nie dławią gry.
+     * A separate, UNRELIABLE (no retransmission) and unordered channel only for gameplay.
+     * Thanks to this, a lost packet does not block the queue (head-of-line) and chat/files do not choke the game.
      */
     private var gameChannel: DataChannel? = null
     private var signalSocket: WebSocket? = null
@@ -262,7 +262,7 @@ class WebRtcP2pManager(
         })
     }
 
-    /** Szybki kanał gry: te same wiadomości, ale mogą przychodzić w innej kolejności i mogą ginąć. */
+    /** Fast game channel: the same messages, but they may arrive in a different order and may be lost. */
     private fun attachGameChannel(dc: DataChannel) {
         gameChannel = dc
         dc.registerObserver(object : DataChannel.Observer {
@@ -275,7 +275,7 @@ class WebRtcP2pManager(
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                // sygnalizacja chodzi tylko kanałem głównym
+                // signaling goes only through the main channel
                 dispatchIncoming(buffer, allowSignaling = false)
             }
         })
@@ -420,8 +420,8 @@ class WebRtcP2pManager(
     }
 
     /**
-     * Wysyła wiadomość rozgrywki: najpierw szybkim, niezawodnym kanałem, a gdy go nie ma
-     * (starsza wersja po drugiej stronie), kanałem głównym.
+     * Sends a gameplay message: first through the fast unreliable channel, and when it is not available
+     * (older version on the other side), through the main channel.
      */
     fun sendGameJson(payload: JSONObject): Boolean {
         val dc = gameChannel

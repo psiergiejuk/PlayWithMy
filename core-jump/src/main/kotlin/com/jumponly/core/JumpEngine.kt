@@ -80,20 +80,20 @@ class JumpEngine(
     private var nextEntityId = 1
     private var pendingLevelReload = false
 
-    // --- Płynne odtwarzanie stanu u gościa (interpolacja snapshotów) ---
+    // --- Smooth state playback for the guest (snapshot interpolation) ---
     /** Pozycje docelowe z ostatniego snapshotu: id -> [x, y]. */
     private val playerSnapTargets = HashMap<Int, FloatArray>()
     private val enemySnapTargets = HashMap<Int, FloatArray>()
     private val fireballSnapTargets = HashMap<Int, FloatArray>()
 
-    /** true = aktualnie jesteśmy w świecie pod spodem (poziom „innerWorld" aktualnej planszy). */
+    /** true = currently in the world below (the "innerWorld" level of the current board). */
     var inInnerWorld: Boolean = false
         private set
 
-    /** Indeks planszy na powierzchni, do której wracamy z podziemi. */
+    /** Index of the surface board to which we return from the underground. */
     private var surfaceLevelIndex: Int = -1
 
-    /** Kolumna na powierzchni, w której gracz pojawia się po wyjściu z rury. */
+    /** Surface column where the player appears after exiting a pipe. */
     private var surfaceReturnCol: Int = 2
     private val pendingSounds = mutableListOf<SoundEvent>()
 
@@ -117,7 +117,7 @@ class JumpEngine(
         loadDef(Levels.byIndex(index), keepPowerForms, grantRespawnGrace)
     }
 
-    /** Buduje definicję poziomu-podziemi na podstawie świata pod spodem rodziciela. */
+    /** Builds the underground-level definition from the parent's world below. */
     private fun buildInnerDef(parent: LevelDef): LevelDef? {
         val inner = parent.innerWorld ?: return null
         return LevelDef(
@@ -134,7 +134,7 @@ class JumpEngine(
         )
     }
 
-    /** Wspólny loader: przyjmuje gotową definicję (powierzchnia albo podziemia). */
+    /** Shared loader: takes a ready definition (surface or underground). */
     private fun loadDef(
         def: LevelDef,
         keepPowerForms: Boolean,
@@ -171,6 +171,8 @@ class JumpEngine(
                     '1' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_SPREAD, c + 0.1f, r + 0.1f)
                     '3' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_LASER, c + 0.1f, r + 0.1f)
                     '4' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_RAPID, c + 0.1f, r + 0.1f)
+                    'm' -> items += ItemEntity(nextEntityId++, ItemKind.WEAPON_MEGA, c + 0.1f, r + 0.1f)
+                    'j' -> items += ItemEntity(nextEntityId++, ItemKind.SUPER_JUMP, c + 0.1f, r + 0.1f)
                     'g' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.SHROOMLING,
                         x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED
@@ -195,6 +197,14 @@ class JumpEngine(
                         id = nextEntityId++, kind = EnemyKind.SHOOTER,
                         x = c.toFloat(), y = (r + 1) - 0.82f, vx = 0f, actionTimer = 1.9f
                     )
+                    'l' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SLIDERR,
+                        x = c.toFloat(), y = (r + 1) - 0.82f, vx = -ENEMY_SPEED * 1.6f
+                    )
+                    'a' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.SKYRAID,
+                        x = c.toFloat(), y = r.toFloat(), vx = -ENEMY_SPEED * 1.1f
+                    )
                     'X' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.BOSS,
                         x = c.toFloat(), y = (r + 1) - EnemyKind.BOSS.defaultHeight, vx = -2.2f
@@ -206,6 +216,14 @@ class JumpEngine(
                     'Z' -> enemies += EnemyEntity(
                         id = nextEntityId++, kind = EnemyKind.SHADOW_BOSS,
                         x = c.toFloat(), y = (r + 1) - EnemyKind.SHADOW_BOSS.defaultHeight, vx = -2.8f
+                    )
+                    'G' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.FOREST_GOLEM,
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.FOREST_GOLEM.defaultHeight, vx = -1.8f
+                    )
+                    'V' -> enemies += EnemyEntity(
+                        id = nextEntityId++, kind = EnemyKind.VOLCANO_KING,
+                        x = c.toFloat(), y = (r + 1) - EnemyKind.VOLCANO_KING.defaultHeight, vx = -2.0f
                     )
                 }
             }
@@ -378,7 +396,7 @@ class JumpEngine(
         if (!pendingLevelReload) return false
         pendingLevelReload = false
         if (inInnerWorld) {
-            // Śmierć w podziemiach: wracamy na powierzchnię przy wejściu, z nietykalnością.
+            // Death in the underground: return to the surface at the entrance, with invulnerability.
             returnToSurface(landingCol = surfaceReturnCol, grantRespawnGrace = true)
             return true
         }
@@ -420,7 +438,7 @@ class JumpEngine(
     private fun updatePlayer(p: PlayerEntity, input: PlayerInput, dt: Float, prevPlayerX: FloatArray) {
         if (!p.alive || p.reachedGoal) return
 
-        // Wciąganie do rury: sterowanie zablokowane, gracz opada w głąb, potem teleport na wyjście.
+        // Being pulled into a pipe: controls locked, the player sinks into the depths, then teleports to the exit.
         if (p.pipeTimer > 0f) {
             p.pipeTimer = (p.pipeTimer - dt).coerceAtLeast(0f)
             p.vx = 0f
@@ -437,6 +455,8 @@ class JumpEngine(
         if (p.starTimer > 0f) p.starTimer = (p.starTimer - dt).coerceAtLeast(0f)
         if (p.fireCooldown > 0f) p.fireCooldown = (p.fireCooldown - dt).coerceAtLeast(0f)
         if (p.dropThroughTimer > 0f) p.dropThroughTimer = (p.dropThroughTimer - dt).coerceAtLeast(0f)
+        if (p.superJumpTimer > 0f) p.superJumpTimer = (p.superJumpTimer - dt).coerceAtLeast(0f)
+        if (p.slideTimer > 0f) p.slideTimer = (p.slideTimer - dt).coerceAtLeast(0f)
 
         // Co-op rescue bubble floats gently toward partner
         if (p.bubbled) {
@@ -464,7 +484,16 @@ class JumpEngine(
         p.prevFirePressed = input.firePressed
 
         // Horizontal movement
-        val maxSpeed = if (input.runHeld) RUN_SPEED else WALK_SPEED
+        val onIce = p.onGround && standsOnIcyTile(p)
+        // Slide transition: leaving the ice, the player still slides briefly.
+        if (p.wasOnIce && !onIce && abs(p.vx) > 2f) {
+            p.slideTimer = 0.35f
+        }
+        p.wasOnIce = onIce
+        val maxSpeed = when {
+            onIce -> ICE_SLIDE_SPEED
+            else -> if (input.runHeld) RUN_SPEED else WALK_SPEED
+        }
         val moveDir = (if (input.right) 1f else 0f) - (if (input.left) 1f else 0f)
         if (moveDir != 0f) {
             p.facingRight = moveDir > 0f
@@ -474,7 +503,13 @@ class JumpEngine(
                 p.vx = if (p.vx > 0f) maxSpeed else -maxSpeed
             }
         } else {
-            val decel = if (p.onGround) GROUND_FRICTION else AIR_FRICTION
+            // Ice: minimal friction — the player slides if they were moving. After leaving the ice
+            // they still slide briefly (slideTimer).
+            val decel = when {
+                onIce -> ICE_FRICTION
+                p.slideTimer > 0f -> SLIDE_FRICTION
+                else -> if (p.onGround) GROUND_FRICTION else AIR_FRICTION
+            }
             if (abs(p.vx) <= decel * dt) p.vx = 0f
             else p.vx -= (if (p.vx > 0f) 1f else -1f) * decel * dt
         }
@@ -486,7 +521,12 @@ class JumpEngine(
         var jumpedOffPartner = false
         if (p.jumpBufferTimer > 0f && p.coyoteTimer > 0f) {
             jumpedOffPartner = p.standingOnPlayerId != 0
-            p.vy = if (jumpedOffPartner) COOP_BOOST_JUMP_VY else JUMP_VY
+            val superJump = p.superJumpTimer > 0f
+            p.vy = when {
+                jumpedOffPartner -> COOP_BOOST_JUMP_VY
+                superJump -> SUPER_JUMP_VY
+                else -> JUMP_VY
+            }
             p.onGround = false
             p.standingOnPlayerId = 0
             p.coyoteTimer = 0f
@@ -505,7 +545,7 @@ class JumpEngine(
             p.vy *= 0.86f
         }
 
-        // Strzelanie — broń zależy od aktywnej broni (ogień / trójstrzał / laser / karabin)
+        // Shooting — the weapon depends on the active weapon (fire / spread / laser / rapid)
         val weapon = p.activeWeapon
         if (fireJustPressed && weapon != null && p.fireCooldown <= 0f) {
             val activePlayerFireballs = fireballs.count { !it.fromBoss }
@@ -547,7 +587,7 @@ class JumpEngine(
         p.x = p.x.coerceIn(0f, (level.width - p.width).coerceAtLeast(0f))
         resolveHorizontalTiles(p)
 
-        // Wejście do rury: stoisz nad gardzielą i naciskasz „w dół"
+        // Pipe entry: stand over the mouth and press "down"
         if (input.down && p.onGround && p.pipeTimer <= 0f) {
             val pipeIdx = findPipeUnder(p)
             if (pipeIdx >= 0) {
@@ -561,7 +601,7 @@ class JumpEngine(
             }
         }
 
-        // Zeskok z platformy one-way (kierunek w dół)
+        // Drop through a one-way platform (down direction)
         if (input.down && p.onGround && standsOnOneWayTile(p)) {
             p.dropThroughTimer = DROP_THROUGH_TIME
             p.onGround = false
@@ -577,7 +617,7 @@ class JumpEngine(
             resolvePlayerStacking(p, prevBottom, wasStandingOnId)
         }
 
-        // Kurz przy lądowaniu — wizualny feedback (rysowany przez istniejące cząstki)
+        // Landing dust — visual feedback (drawn by the existing particles)
         if (!wasOnGround && p.onGround && fallSpeed > LANDING_DUST_MIN_SPEED) {
             val strength = ((fallSpeed - LANDING_DUST_MIN_SPEED) / 10f).coerceIn(0.2f, 1f)
             spawnParticles(p.centerX, p.y + p.height, 0xFFE2E8F0, (3 + (strength * 5).toInt()))
@@ -598,6 +638,7 @@ class JumpEngine(
         WeaponKind.SPREAD -> 8
         WeaponKind.LASER -> 3
         WeaponKind.RAPID -> 10
+        WeaponKind.MEGA -> 3
     }
 
     private fun cooldownFor(weapon: WeaponKind): Float = when (weapon) {
@@ -605,9 +646,10 @@ class JumpEngine(
         WeaponKind.SPREAD -> 0.34f
         WeaponKind.LASER -> 0.30f
         WeaponKind.RAPID -> 0.09f
+        WeaponKind.MEGA -> 0.55f
     }
 
-    /** Tworzy pocisk(i) dla danej broni. Współrzędne liczone od gracza, kierunek z `facingRight`. */
+    /** Creates projectile(s) for a given weapon. Coordinates counted from the player, direction from `facingRight`. */
     private fun spawnProjectiles(p: PlayerEntity, weapon: WeaponKind) {
         val dir = if (p.facingRight) 1f else -1f
         val muzzleX = if (p.facingRight) p.x + p.width else p.x - 0.35f
@@ -633,6 +675,7 @@ class JumpEngine(
             }
             WeaponKind.LASER -> spawn(vx = 18.0f, vy = 0f, life = 1.6f)
             WeaponKind.RAPID -> spawn(vx = 15.0f, vy = 0.8f, life = 1.8f)
+            WeaponKind.MEGA -> spawn(vx = MEGA_FIRE_VX, vy = 0f, life = 2.4f)
         }
     }
 
@@ -692,7 +735,7 @@ class JumpEngine(
         }
     }
 
-    /** Szuka rury, nad której gardzielą stoi gracz. Zwraca indeks w `level.pipes` albo -1. */
+    /** Finds the pipe over whose mouth the player stands. Returns the index in `level.pipes` or -1. */
     private fun findPipeUnder(p: PlayerEntity): Int {
         val centerCol = floor(p.centerX).toInt()
         val belowRow = floor(p.y + p.height + 0.08f).toInt()
@@ -703,7 +746,7 @@ class JumpEngine(
         }
     }
 
-    /** Wchodzi rurą do świata pod spodem. Zwraca true, jeśli się udało. */
+    /** Enters the world below via a pipe. Returns true if successful. */
     private fun enterInnerWorld(returnCol: Int): Boolean {
         val innerDef = buildInnerDef(level) ?: return false
         surfaceLevelIndex = level.index
@@ -717,7 +760,7 @@ class JumpEngine(
         return true
     }
 
-    /** Wraca na powierzchnię (po wyjściu z rury albo po śmierci w podziemiach). */
+    /** Returns to the surface (after exiting a pipe or dying in the underground). */
     private fun returnToSurface(landingCol: Int, grantRespawnGrace: Boolean) {
         val target = if (surfaceLevelIndex > 0) surfaceLevelIndex else level.index
         inInnerWorld = false
@@ -728,7 +771,7 @@ class JumpEngine(
         }
     }
 
-    /** Stawia gracza na gruncie w podanej kolumnie (na wysokości pierwszego litego kafla od dołu). */
+    /** Places the player on the ground in the given column (at the first solid tile from the bottom). */
     private fun placePlayerOnGround(col: Int) {
         for (p in players) {
             val c = col.coerceIn(0, level.width - 1)
@@ -747,10 +790,13 @@ class JumpEngine(
             p.dropThroughTimer = 0f
             p.pipeTimer = 0f
             p.pipeIndex = -1
+            p.superJumpTimer = 0f
+            p.slideTimer = 0f
+            p.wasOnIce = false
         }
     }
 
-    /** Kończy przejazd rurą: teleport na wyjście + ewentualna nagroda dla rury bonusowej. */
+    /** Finishes the pipe travel: teleport to the exit + optional reward for a bonus pipe. */
     private fun finishPipeTravel(p: PlayerEntity) {
         val idx = p.pipeIndex
         p.pipeIndex = -1
@@ -758,27 +804,40 @@ class JumpEngine(
         if (idx !in level.pipes.indices) return
         val spec = level.pipes[idx]
 
+        // Pipe channel travel: the visual sinking effect happens in [updatePlayer].
         spawnParticles(p.centerX, p.centerY, 0xFF94A3B8, 10)
 
         when (spec.kind) {
-            // Rura na powierzchni: przede wszystkim prowadzi do świata pod spodem.
-            PipeKind.BONUS_FORWARD -> {
-                if (!inInnerWorld && enterInnerWorld(returnCol = spec.exitCol)) return
-                // brak podziemi w tej planszy — zachowujemy stare zachowanie (skrót do przodu)
-                placePlayerOnGround(spec.exitCol)
-                coins += 5
-                score += 500
-                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "BONUS!", 0xFF34D399)
+            // "Positive" pipe (full of coins): channel transport, collecting coins + score.
+            // Coins/score are awarded on channel travel regardless of the destination.
+            PipeKind.POSITIVE_FULL -> {
+                coins += POSITIVE_PIPE_COINS
+                score += POSITIVE_PIPE_SCORE
+                levelCoins += POSITIVE_PIPE_COINS
+                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "+${POSITIVE_PIPE_COINS}!", 0xFF34D399)
+                for (i in 0 until POSITIVE_PIPE_COINS) {
+                    spawnParticles(p.centerX + (i - 2) * 0.25f, p.centerY, 0xFFFACC15, 3)
+                }
                 emitSound(SoundEvent.POWER_UP)
-            }
-
-            PipeKind.PENALTY_BACKWARD -> {
+                // If a surface level has an underground world, the pipe leads into it (Mario-style).
+                if (!inInnerWorld && enterInnerWorld(returnCol = spec.exitCol)) return
                 placePlayerOnGround(spec.exitCol)
-                spawnPopup(players.firstOrNull()?.centerX ?: 0f, players.firstOrNull()?.y ?: 0f, "OOPS!", 0xFFF87171)
-                emitSound(SoundEvent.BUMP)
             }
 
-            // Wyjście z podziemi na powierzchnię — w kolumnie zapisanej przy wejściu.
+            // "Negative" pipe (empty): transport backward, loses time — a time trap.
+            PipeKind.NEGATIVE_EMPTY -> {
+                placePlayerOnGround(spec.exitCol)
+                timeLeft = (timeLeft - NEGATIVE_PIPE_TIME_PENALTY_SEC).coerceAtLeast(0f)
+                spawnPopup(
+                    players.firstOrNull()?.centerX ?: 0f,
+                    players.firstOrNull()?.y ?: 0f,
+                    "-${NEGATIVE_PIPE_TIME_PENALTY_SEC.toInt()}s",
+                    0xFFF87171
+                )
+                emitSound(SoundEvent.HURT)
+            }
+
+            // Exit from the underground to the surface — at the column saved on entry.
             PipeKind.RETURN_TO_SURFACE -> {
                 val landing = if (inInnerWorld) surfaceReturnCol else spec.exitCol
                 returnToSurface(landingCol = landing, grantRespawnGrace = false)
@@ -786,7 +845,7 @@ class JumpEngine(
                 emitSound(SoundEvent.POWER_UP)
             }
 
-            // Zła rura: cofa do wejścia do podziemi (pętla).
+            // Wrong pipe: loops back to the underground entrance.
             PipeKind.WRONG_LOOP -> {
                 val back = level.innerWorld?.spawnCol ?: 2
                 placePlayerOnGround(back)
@@ -796,13 +855,22 @@ class JumpEngine(
         }
     }
 
-    /** Czy gracz stoi na kaflu, który jest tylko „one-way" (chmura, platforma co-op)? */
+    /** Is the player standing on a tile that is only "one-way" (cloud, co-op platform)? */
     private fun standsOnOneWayTile(p: PlayerEntity): Boolean {
         val row = floor(p.y + p.height + 0.08f).toInt()
         val leftCol = floor(p.x + 0.06f).toInt()
         val rightCol = floor(p.x + p.width - 0.06f).toInt()
         if (leftCol > rightCol) return false
         return (leftCol..rightCol).any { tileAt(row, it).oneWay }
+    }
+
+    /** Is the player standing on an ice tile (slide)? */
+    private fun standsOnIcyTile(p: PlayerEntity): Boolean {
+        val row = floor(p.y + p.height + 0.08f).toInt()
+        val leftCol = floor(p.x + 0.06f).toInt()
+        val rightCol = floor(p.x + p.width - 0.06f).toInt()
+        if (leftCol > rightCol) return false
+        return (leftCol..rightCol).any { tileAt(row, it).icy }
     }
 
     private fun resolveVerticalTiles(p: PlayerEntity, prevBottom: Float) {
@@ -1028,6 +1096,28 @@ class JumpEngine(
                     e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
                     updateShooter(e, dt)
                 }
+                e.kind == EnemyKind.SLIDERR -> {
+                    // Ice slider: fast, slippery — after bouncing off a wall it starts sliding.
+                    e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
+                    if (onSolidGround(e)) {
+                        val aheadCol = floor(if (e.vx > 0f) e.x + e.width + 0.1f else e.x - 0.1f).toInt()
+                        val belowRow = floor(e.y + e.height + 0.15f).toInt()
+                        val ahead = tileAt(belowRow, aheadCol)
+                        if (ahead.icy) {
+                            // On ice: slide — gentle acceleration up to the slide speed.
+                            if (abs(e.vx) < ICE_SLIDE_SPEED) {
+                                e.vx += (if (e.vx > 0f) 1f else -1f) * ICE_SLIDE_SPEED * 0.35f * dt
+                            }
+                        } else if (!ahead.solid) {
+                            // Edge — bounce.
+                            e.vx = -e.vx
+                        }
+                    }
+                    moveEnemyWithCollisions(e, dt)
+                }
+                e.kind == EnemyKind.SKYRAID -> {
+                    updateSkyraid(e, dt)
+                }
                 else -> {
                     e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
                     if (e.kind == EnemyKind.HOPPER && abs(e.vy) < 0.05f && onSolidGround(e)) {
@@ -1138,6 +1228,43 @@ class JumpEngine(
         e.y = (e.baseY + kotlin.math.sin(e.animTime * 3.4f) * 0.95f).coerceIn(1.2f, level.height - 2.5f)
     }
 
+    /** Flying island-head: flies in a gentle wavy straight pattern, throws projectiles at the player. */
+    private fun updateSkyraid(e: EnemyEntity, dt: Float) {
+        e.x += e.vx * dt
+        if (e.x < e.homeX - 5f) {
+            e.x = e.homeX - 5f
+            e.vx = abs(e.vx)
+        } else if (e.x > e.homeX + 5f) {
+            e.x = e.homeX + 5f
+            e.vx = -abs(e.vx)
+        }
+        e.facingRight = e.vx > 0f
+        e.y = (e.baseY + kotlin.math.sin(e.animTime * 2.2f) * 1.2f).coerceIn(1.5f, level.height - 2.8f)
+
+        // Attack: throws a projectile at the nearest nearby player.
+        val target = players.filter { it.alive && !it.bubbled }
+            .minByOrNull { abs(it.centerX - (e.x + e.width / 2f)) }
+        if (target != null) {
+            e.facingRight = target.centerX > e.x + e.width / 2f
+            val dist = abs(target.centerX - (e.x + e.width / 2f))
+            e.actionTimer -= dt
+            if (e.actionTimer <= 0f && dist < 16f) {
+                e.actionTimer = 2.4f
+                val dir = if (e.facingRight) 1f else -1f
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = if (dir > 0f) e.x + e.width else e.x - 0.45f,
+                    y = e.y + e.height * 0.35f,
+                    vx = dir * 5.5f,
+                    vy = 0f,
+                    life = 3.4f
+                )
+                emitSound(SoundEvent.FIREBALL)
+            }
+        }
+    }
+
     private fun updateShooter(e: EnemyEntity, dt: Float) {
         moveEnemyWithCollisions(e, dt)
         val target = players.filter { it.alive && !it.bubbled }
@@ -1169,15 +1296,20 @@ class JumpEngine(
         boss.actionTimer -= dt
         if (boss.actionTimer <= 0f) {
             val enraged = boss.kind == EnemyKind.SHADOW_BOSS && boss.hp <= 2
+            val hpHalf = boss.kind == EnemyKind.VOLCANO_KING && boss.hp <= boss.kind.maxHp / 2
             boss.actionTimer = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> 1.85f
                 EnemyKind.SHADOW_BOSS -> if (enraged) 1.35f else 1.75f
+                EnemyKind.FOREST_GOLEM -> 2.3f
+                EnemyKind.VOLCANO_KING -> if (hpHalf) 1.5f else 2.0f
                 else -> 2.1f
             }
             if (onSolidGround(boss)) {
                 boss.vy = when (boss.kind) {
                     EnemyKind.FROST_BOSS -> -11.2f
                     EnemyKind.SHADOW_BOSS -> -12.0f
+                    EnemyKind.FOREST_GOLEM -> -9.0f
+                    EnemyKind.VOLCANO_KING -> -11.5f
                     else -> -10.0f
                 }
             }
@@ -1186,6 +1318,8 @@ class JumpEngine(
             val speed = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> 7.4f
                 EnemyKind.SHADOW_BOSS -> if (enraged) 8.4f else 7.6f
+                EnemyKind.FOREST_GOLEM -> 5.6f
+                EnemyKind.VOLCANO_KING -> if (hpHalf) 8.2f else 6.6f
                 else -> 6.8f
             }
             fireballs += FireballEntity(
@@ -1217,6 +1351,39 @@ class JumpEngine(
                     vy = -4.2f,
                     life = 4.0f
                 )
+            } else if (boss.kind == EnemyKind.FOREST_GOLEM) {
+                // The Golem throws two rocks: one flat, one with an arc.
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = spawnX,
+                    y = boss.y + boss.height * 0.15f,
+                    vx = dir * (speed * 0.8f),
+                    vy = -3.5f,
+                    life = 4.2f
+                )
+            } else if (boss.kind == EnemyKind.VOLCANO_KING) {
+                // Volcano King: in the second phase, spits fiery projectiles in three directions.
+                fireballs += FireballEntity(
+                    id = nextEntityId++,
+                    fromBoss = true,
+                    x = spawnX,
+                    y = boss.y + boss.height * 0.2f,
+                    vx = dir * (speed * 0.9f),
+                    vy = -2.0f,
+                    life = 4.0f
+                )
+                if (hpHalf) {
+                    fireballs += FireballEntity(
+                        id = nextEntityId++,
+                        fromBoss = true,
+                        x = spawnX,
+                        y = boss.y + boss.height * 0.1f,
+                        vx = dir * (speed * 0.7f),
+                        vy = -5.5f,
+                        life = 4.0f
+                    )
+                }
             }
             emitSound(SoundEvent.FIREBALL)
         }
@@ -1229,8 +1396,13 @@ class JumpEngine(
         if (boss.hp <= 0) {
             boss.alive = false
             bossDefeated = true
-            score += 2000
-            spawnPopup(boss.x + boss.width / 2f, boss.y, "+2000!", 0xFFFDE047)
+            val bossBonus = when (boss.kind) {
+                EnemyKind.VOLCANO_KING -> 5000
+                EnemyKind.FOREST_GOLEM -> 4000
+                else -> 2000
+            }
+            score += bossBonus
+            spawnPopup(boss.x + boss.width / 2f, boss.y, "+$bossBonus!", 0xFFFDE047)
             emitSound(SoundEvent.LEVEL_CLEAR)
             players.filter { it.alive }.forEach { it.reachedGoal = true }
         }
@@ -1365,6 +1537,13 @@ class JumpEngine(
             ItemKind.WEAPON_SPREAD -> giveWeapon(p, WeaponKind.SPREAD, "SPREAD!", 0xFFA3E635)
             ItemKind.WEAPON_LASER -> giveWeapon(p, WeaponKind.LASER, "LASER!", 0xFF67E8F9)
             ItemKind.WEAPON_RAPID -> giveWeapon(p, WeaponKind.RAPID, "RAPID!", 0xFFF472B6)
+            ItemKind.WEAPON_MEGA -> giveWeapon(p, WeaponKind.MEGA, "MEGA!", 0xFFFB7185)
+            ItemKind.SUPER_JUMP -> {
+                p.superJumpTimer = SUPER_JUMP_DURATION
+                score += 500
+                emitSound(SoundEvent.POWER_UP)
+                spawnPopup(p.centerX, p.y, "SUPER JUMP!", 0xFFA3E635)
+            }
             ItemKind.STAR -> {
                 p.starTimer = 9.0f
                 score += 1000
@@ -1424,7 +1603,13 @@ class JumpEngine(
                 for (e in enemies) {
                     if (!e.alive || e.squashTimer > 0f) continue
                     if (overlaps(fb.x, fb.y, 0.35f, 0.35f, e.x, e.y, e.width, e.height)) {
-                        if (e.kind.isBoss) hitBoss(e) else defeatEnemy(e, bonus = 200)
+                        if (e.kind.isBoss) {
+                            // The buster-cannon hits the boss twice (double damage).
+                            hitBoss(e)
+                            if (fb.kind == WeaponKind.MEGA) hitBoss(e)
+                        } else {
+                            defeatEnemy(e, bonus = 200)
+                        }
                         hit = true
                         break
                     }
@@ -1471,10 +1656,11 @@ class JumpEngine(
 
     private fun damagePlayer(p: PlayerEntity) {
         if (p.hurtTimer > 0f || p.starTimer > 0f || p.bubbled || !p.alive) return
-        if (p.form != PowerForm.SMALL || p.weapon != null) {
+        if (p.form != PowerForm.SMALL || p.weapon != null || p.superJumpTimer > 0f) {
             val bottom = p.y + p.height
             p.form = PowerForm.SMALL
             p.weapon = null
+            p.superJumpTimer = 0f
             p.y = bottom - p.height
             p.hurtTimer = 2.0f
             emitSound(SoundEvent.HURT)
@@ -1599,8 +1785,10 @@ class JumpEngine(
                 if (p.facingRight) 1 else 0, p.form.name,
                 if (p.bubbled) 1 else 0, if (p.alive) 1 else 0,
                 f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0,
-                // dodatki po v1.9.2: broń i stan wciągania do rury
-                p.weapon?.name ?: "-", f2(p.pipeTimer)
+                // additions after v1.9.2: weapon and pipe-pull state
+                p.weapon?.name ?: "-", f2(p.pipeTimer),
+                // buster-items: super jump and ice slide
+                f2(p.superJumpTimer), f2(p.slideTimer)
             ).joinToString(",")
         }).append('~')
 
@@ -1641,8 +1829,8 @@ class JumpEngine(
     }
 
     fun applySnapshot(raw: String, smooth: Boolean = false) {
-        // Gość gra w 60 fps, a snapshoty przychodzą ~40 razy na sekundę: zamiast przeskakiwać
-        // do pozycji z sieci, zapamiętujemy je jako cel i dosuwamy się do nich co klatkę.
+        // The guest plays at 60 fps, and snapshots arrive ~40 times per second: instead of jumping
+        // to the network position, we store them as a target and ease toward them each frame.
         val oldPlayers = if (smooth) players.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
         val oldEnemies = if (smooth) enemies.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
         val oldFireballs = if (smooth) fireballs.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
@@ -1653,8 +1841,8 @@ class JumpEngine(
         if (hdr.size < 8) return
 
         val snapLevel = hdr[0].toIntOrNull() ?: return
-        // Nagłówek: [0]=poziom [1]=status [2]=wynik [3]=monety [4]=życia [5]=czas [6]=inner [7]=topór [8]=boss
-        // (stary format bez [6] przesuwa indeksy — rozpoznajemy go po długości)
+        // Header: [0]=level [1]=status [2]=score [3]=coins [4]=lives [5]=time [6]=inner [7]=axe [8]=boss
+        // (old format without [6] shifts indices — we detect it by length)
         val hasInnerFlag = hdr.size >= 9
         val wantInner = hasInnerFlag && hdr[6] == "1"
         val axeIdx = if (hasInnerFlag) 7 else 6
@@ -1708,7 +1896,9 @@ class JumpEngine(
                     reachedGoal = f[12] == "1",
                     weapon = f.getOrNull(13)?.takeIf { it != "-" && it != "null" }
                         ?.let { runCatching { WeaponKind.valueOf(it) }.getOrNull() },
-                    pipeTimer = f.getOrNull(14)?.toFloatOrNull() ?: 0f
+                    pipeTimer = f.getOrNull(14)?.toFloatOrNull() ?: 0f,
+                    superJumpTimer = f.getOrNull(15)?.toFloatOrNull() ?: 0f,
+                    slideTimer = f.getOrNull(16)?.toFloatOrNull() ?: 0f
                 )
             }
             if (nextPlayers.isNotEmpty()) players = nextPlayers
@@ -1834,8 +2024,8 @@ class JumpEngine(
     }
 
     /**
-     * Wywoływane co klatkę u gościa: płynnie dosuwa obiekty do pozycji z ostatniego snapshotu
-     * (ruch wygląda jak 60 fps zamiast skoków co ~25–65 ms) i animuje efekty, których gość
+     * Called every frame on the guest: smoothly eases objects toward the last snapshot position
+     * (motion looks like 60 fps instead of jumps every ~25–65 ms) and animates effects the guest
      * nie liczy sam, bo nie wykonuje [step].
      */
     fun advanceRemoteInterpolation(dt: Float) {
@@ -1865,10 +2055,10 @@ class JumpEngine(
     companion object {
         const val FIXED_DT = 1f / 60f
 
-        /** Powyżej tylu kafelków różnicy uznajemy, że to teleport/odrodzenie — skok bez wygładzania. */
+        /** Above this many tiles of difference we treat it as a teleport/respawn — a jump without smoothing. */
         const val SNAP_HARD_DISTANCE = 5f
 
-        /** Stała czasowa dosuwania do pozycji z snapshotu (sekundy). */
+        /** Time constant for easing toward the snapshot position (seconds). */
         const val SNAP_SMOOTH_TAU = 0.045f
         const val WALK_SPEED = 6.2f
         const val RUN_SPEED = 8.8f
@@ -1876,6 +2066,12 @@ class JumpEngine(
         const val AIR_ACCEL = 22f
         const val GROUND_FRICTION = 32f
         const val AIR_FRICTION = 8f
+        /** Ice friction — a fraction of normal; the player slides long. */
+        const val ICE_FRICTION = 2.2f
+        /** Strengthened friction during sliding after leaving ice (gradually returns to normal). */
+        const val SLIDE_FRICTION = 8f
+        /** Max ice-slide speed — slightly higher than running. */
+        const val ICE_SLIDE_SPEED = 10.5f
         const val GRAVITY = 38.0f
         const val JUMP_VY = -16.8f
         const val COOP_BOOST_JUMP_VY = -19.0f
@@ -1886,16 +2082,34 @@ class JumpEngine(
         const val ENEMY_SPEED = 2.1f
         const val SHELL_SPEED = 11.0f
 
-        /** Jak długo po naciśnięciu „w dół" gracz ignoruje kolizję platformy one-way. */
+        /** How long after pressing "down" the player ignores one-way platform collision. */
         const val DROP_THROUGH_TIME = 0.22f
 
-        /** Czas „wciągania" gracza do rury (opadanie + teleport na wyjściu). */
+        /** Time to pull the player into a pipe (sinking + teleport to the exit). */
         const val PIPE_TRAVEL_TIME = 0.45f
 
-        /** Minimalna prędkość opadania, przy której lądowanie podnosi kurz. */
+        /** Amount of time drained for traveling through an empty (negative) pipe. */
+        const val NEGATIVE_PIPE_TIME_PENALTY_SEC = 8f
+
+        /** Number of coins collected while traveling through a full (positive) pipe. */
+        const val POSITIVE_PIPE_COINS = 5
+
+        /** Score amount for traveling through a full (positive) pipe. */
+        const val POSITIVE_PIPE_SCORE = 500
+
+        /** Czas trwania buster-itema „super-skok". */
+        const val SUPER_JUMP_DURATION = 9.0f
+
+        /** Multiplier of jump force for the super jump. */
+        const val SUPER_JUMP_VY = -22.5f
+
+        /** Projectile speed of the buster-cannon (MEGA) and its recoil. */
+        const val MEGA_FIRE_VX = 16.0f
+
+        /** Minimum fall speed at which landing raises dust. */
         const val LANDING_DUST_MIN_SPEED = 7f
 
-        /** Okno nietykalności po odrodzeniu — gracz migocze i nie traci życia od wrogów/kolców. */
+        /** Invulnerability window after respawn — the player blinks and loses no lives to enemies/spikes. */
         const val SPAWN_INVULN_SEC = 2.0f
     }
 }
