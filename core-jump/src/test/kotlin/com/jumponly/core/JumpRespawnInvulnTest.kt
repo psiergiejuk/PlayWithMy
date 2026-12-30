@@ -7,13 +7,13 @@ import org.junit.jupiter.api.Test
 import kotlin.math.floor
 
 /**
- * Regresja do zgłoszenia „aplikacja zamyka się przy utracie życia w trybie jednoosobowym"
- * oraz do łańcucha śmierci po odrodzeniu.
+ * Regression for the report "the app closes when a life is lost in single-player mode"
+ * and for the death chain after respawn.
  *
- * 1. Utrata życia w SOLO nie może rzucić wyjątku (historycznie: ConcurrentModificationException
- *    w updateEnemies, bo losePlayerLife wołał loadLevel w środku iteracji po enemies).
- * 2. Po odrodzeniu gracz dostaje okno nietykalności SPAWN_INVULN_SEC i realnie jest odporny
- *    na wrogów i kolce, więc nie ginie natychmiast w tym samym miejscu.
+ * 1. Losing a life in SOLO must not throw an exception (historically: ConcurrentModificationException
+ *    in updateEnemies, because losePlayerLife called loadLevel inside the iteration over enemies).
+ * 2. After respawn the player gets an invulnerability window SPAWN_INVULN_SEC and is really resistant
+ *    to enemies and spikes, so they do not die immediately in the same spot.
  */
 class JumpRespawnInvulnTest {
 
@@ -27,7 +27,7 @@ class JumpRespawnInvulnTest {
         }
     }
 
-    /** Zabija gracza przez wpadnięcie w przepaść (ścieżka niezależna od hurtTimer). */
+    /** Kills the player by falling into a pit (a path independent of hurtTimer). */
     private fun killByPit(engine: JumpEngine) {
         val livesBefore = engine.lives
         val p = engine.players.first()
@@ -127,8 +127,8 @@ class JumpRespawnInvulnTest {
 
     @Test
     fun respawnedPlayerCanWalkAwayFromDangerousSpawn() {
-        // Na 12 z 16 plansz bezczynny gracz ginął w <=10 s. Z oknem nietykalności musi
-        // dać się odejść od punktu startu bez natychmiastowej śmierci.
+        // On 12 of 16 boards an idle player died in <=10 s. With the invulnerability window it must
+        // let them walk away from the spawn point without immediate death.
         val engine = JumpEngine(initialLevelIndex = 2, mode = GameMode.SOLO)
         stepFor(engine, 0.5f)
         killByPit(engine)

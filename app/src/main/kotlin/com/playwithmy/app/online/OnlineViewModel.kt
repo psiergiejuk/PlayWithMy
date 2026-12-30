@@ -415,7 +415,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun sendP2pMessage(payload: JSONObject): Boolean = p2pManager.sendJson(payload)
 
-    /** Wiadomości rozgrywki (wejście/snapshot): szybki kanał bez retransmisji, z fallbackiem. */
+    /** Gameplay messages (input/snapshot): fast unreliable channel, with a fallback. */
     fun sendP2pGameMessage(payload: JSONObject): Boolean = p2pManager.sendGameJson(payload)
 
     fun disconnectP2p() {

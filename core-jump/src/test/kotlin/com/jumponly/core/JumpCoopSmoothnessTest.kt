@@ -6,11 +6,11 @@ import org.junit.jupiter.api.Test
 import kotlin.math.abs
 
 /**
- * Płynność u drugiego gracza w co-opie online.
+ * Smoothness for the second player in online co-op.
  *
- * Gospodarz liczy grę w 60 Hz i wysyła snapshoty ~40 razy na sekundę. Gość nie wykonuje
- * [JumpEngine.step] — bez interpolacji jego świat przeskakiwałby co ~25 ms, co wygląda jak
- * przerywanie. Te testy pilnują, że gość dosuwa się do pozycji z sieci co klatkę.
+ * The host runs the game at 60 Hz and sends snapshots ~40 times per second. The guest does not run
+ * [JumpEngine.step] — without interpolation its world would jump every ~25 ms, which looks like
+ * flickering. These tests ensure the guest eases toward the network position each frame.
  */
 class JumpCoopSmoothnessTest {
 
@@ -39,7 +39,7 @@ class JumpCoopSmoothnessTest {
             "płynny snapshot nie może teleportować gracza — ma tylko zapisać cel"
         )
 
-        // 6 klatek po snapshocie: gracz powinien już ruszyć, ale jeszcze nie dojść do celu
+        // 6 frames after a snapshot: the player should have moved, but not yet reached the target
         repeat(6) { guest.advanceRemoteInterpolation(dt) }
         val midX = guest.players.first().x
         assertTrue(midX > guestStartX + 0.01f, "po kilku klatkach gracz musi już płynnie się ruszać (x=$midX)")
@@ -74,7 +74,7 @@ class JumpCoopSmoothnessTest {
             assertTrue(x <= targetX + 0.001f, "nie może przestrzelić celu (x=$x, cel=$targetX)")
             prev = x
         }
-        // 60 klatek * ~0,14 kafelka to górna granica; pojedynczy skok nie może być ogromny
+        // 60 frames * ~0.14 tiles is the upper bound; a single jump cannot be huge
         assertTrue(maxJump < 1.2f, "pojedyncza klatka nie może skakać o $maxJump kafelka")
     }
 
@@ -85,7 +85,7 @@ class JumpCoopSmoothnessTest {
         repeat(30) { host.step(dt, idle, idle) }
         host.drainSoundEvents()
 
-        // teleport/odrodzenie: różnica ponad SNAP_HARD_DISTANCE -> bez wygładzania
+        // teleport/respawn: difference above SNAP_HARD_DISTANCE -> no smoothing
         host.players.first().x += 20f
         guest.applySnapshot(host.encodeSnapshot(), smooth = true)
         assertEquals(
@@ -101,7 +101,7 @@ class JumpCoopSmoothnessTest {
         repeat(60) { host.step(dt, PlayerInput(right = true), idle) }
         host.drainSoundEvents()
 
-        // wynik i monety ustawiamy w nagłówku snapshotu (settery w silniku są prywatne)
+        // we set score and coins in the snapshot header (engine setters are private)
         val parts = host.encodeSnapshot().split('~').toMutableList()
         val hdr = parts[0].split('|').toMutableList()
         hdr[2] = "777"
@@ -119,7 +119,7 @@ class JumpCoopSmoothnessTest {
     fun guestAdvancesParticlesWithoutRunningGameLogic() {
         val host = hostEngine()
         val guest = guestEngine()
-        // wywołaj cząstki: upadek z wysokości (kurz przy lądowaniu)
+        // trigger particles: fall from a height (landing dust)
         host.players.first().y -= 3f
         repeat(120) { host.step(dt, idle, idle) }
         host.drainSoundEvents()
@@ -146,7 +146,7 @@ class JumpCoopSmoothnessTest {
         val snapshot = host.encodeSnapshot()
         guest.applySnapshot(snapshot, smooth = true)
 
-        // zmiana poziomu: cel musi zostać wyczyszczony, a gracz trafić na spawn
+        // level change: the target must be cleared, and the player must land on the spawn
         host.nextLevel()
         repeat(5) { host.step(dt, idle, idle) }
         host.drainSoundEvents()

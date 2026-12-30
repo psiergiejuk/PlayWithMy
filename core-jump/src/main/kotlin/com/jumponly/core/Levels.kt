@@ -22,7 +22,7 @@ object Levels {
     const val HEIGHT = 14
 
     val ALL: List<LevelDef> = listOf(
-        // 1-1: Słoneczna Łąka (intro level: ?-blocks, coin arcs, pipes, enemies, brick staircase, flagpole)
+        // 1-1: Sunny Meadow (intro level: ?-blocks, coin arcs, pipes, enemies, brick staircase, flagpole)
         level(
             index = 1,
             code = "1-1",
@@ -74,7 +74,7 @@ object Levels {
             )
         ),
 
-        // 1-2: Kryształowa Jaskinia (underground theme, brick ceilings, elevated coin paths, moving bridge)
+        // 1-2: Crystal Cave (underground theme, brick ceilings, elevated coin paths, moving bridge)
         level(
             index = 2,
             code = "1-2",
@@ -186,7 +186,7 @@ object Levels {
             )
         ),
 
-        // 2-1: Złota Dolina (sunset, taller pipes, mixed hoppers & shellbacks, star bonus run)
+        // 2-1: Golden Valley (sunset, taller pipes, mixed hoppers & shellbacks, star bonus run)
         level(
             index = 4,
             code = "2-1",
@@ -406,7 +406,7 @@ object Levels {
             )
         ),
 
-        // 3-2: Wiszące Korony (high-altitude sky canopies, Flier bounce pads, vertical & horizontal platforms)
+        // 3-2: Hanging Crowns (high-altitude sky canopies, Flier bounce pads, vertical & horizontal platforms)
         level(
             index = 8,
             code = "3-2",
@@ -464,7 +464,7 @@ object Levels {
             )
         ),
 
-        // 3-3: Jaskinia Świetlików (underground cavern, introduces Shooter 'r', spike pits, shell-vs-spiky corridors)
+        // 3-3: Glowworm Cavern (underground cavern, introduces Shooter 'r', spike pits, shell-vs-spiky corridors)
         level(
             index = 9,
             code = "3-3",
@@ -520,7 +520,7 @@ object Levels {
             )
         ),
 
-        // 4-1: Lodowa Przełęcz (Frost Peaks world intro, icy platforms, Fliers, Hoppers, Star sprint over Spikies)
+        // 4-1: Icy Ridge (Frost Peaks world intro, icy platforms, Fliers, Hoppers, Star sprint over Spikies)
         level(
             index = 10,
             code = "4-1",
@@ -577,7 +577,7 @@ object Levels {
             )
         ),
 
-        // 4-2: Kryształowy Kanion (deep icy chasms, 3 moving bridges, Shooters on pillars, high spring bonus)
+        // 4-2: Crystal Canyon (deep icy chasms, 3 moving bridges, Shooters on pillars, high spring bonus)
         level(
             index = 11,
             code = "4-2",
@@ -691,7 +691,7 @@ object Levels {
             )
         ),
 
-        // 5-1: Złote Wydmy (Sunlit Desert, stepped pyramids, pipes, Shooters, Fliers, Star sprint)
+        // 5-1: Golden Dunes (Sunlit Desert, stepped pyramids, pipes, Shooters, Fliers, Star sprint)
         level(
             index = 13,
             code = "5-1",
@@ -803,7 +803,7 @@ object Levels {
             )
         ),
 
-        // 5-3: Magmowa Przepaść (intense lava chasm, 3 moving platforms, Fliers over lava, Shooters on stone pillars)
+        // 5-3: Magma Chasm (intense lava chasm, 3 moving platforms, Fliers over lava, Shooters on stone pillars)
         level(
             index = 15,
             code = "5-3",
@@ -915,7 +915,7 @@ object Levels {
                     PipeSpec(entryCol = 20, exitCol = 2, kind = PipeKind.WRONG_LOOP)
                 )
             ),
-        // 17-1: Lodowe Wzgórza (ICE)
+        // 17-1: Icy Hills (ICE)
         level(
             index = 17,
             code = "17-1",
@@ -968,7 +968,7 @@ object Levels {
             )
         ),
 
-        // 17-2: Kryształowe Lodowie (ICE)
+        // 17-2: Crystal Frost (ICE)
         level(
             index = 18,
             code = "17-2",
@@ -1021,7 +1021,7 @@ object Levels {
             )
         ),
 
-        // 18-1: Zakątek Lasu (FOREST)
+        // 18-1: Forest Corner (FOREST)
         level(
             index = 19,
             code = "18-1",
@@ -1074,7 +1074,7 @@ object Levels {
             )
         ),
 
-        // 18-2: Głębiny Lasu (FOREST)
+        // 18-2: Forest Depths (FOREST)
         level(
             index = 20,
             code = "18-2",
@@ -1180,7 +1180,7 @@ object Levels {
             )
         ),
 
-        // 19-2: Podnoże Wulkanu (VOLCANO)
+        // 19-2: Volcano Foot (VOLCANO)
         level(
             index = 22,
             code = "19-2",

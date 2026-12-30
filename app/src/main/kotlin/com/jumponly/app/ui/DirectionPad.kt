@@ -22,11 +22,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 
 /**
- * Cztery STAŁE przyciski kierunkowe — alternatywa dla [VirtualJoystick] dla osób,
- * które wolą klasyczny układ: lewo, prawo, skok (góra) i zeskok/rura (dół).
+ * Four FIXED direction buttons — an alternative to [VirtualJoystick] for people,
+ * who prefer the classic layout: left, right, jump (up) and drop/pipe (down).
  *
- * Przyciski nie przesuwają się i nie mają martwej strefy — każde dotknięcie to jedno
- * jednoznaczne zdarzenie, więc sterowanie jest przewidywalne (i nie zaśmieca sieci w co-opie).
+ * The buttons do not move and have no dead zone — every touch is a single
+ * unambiguous event, so control is predictable (and does not pollute the network in co-op).
  */
 @Composable
 fun DirectionPad(
@@ -80,7 +80,7 @@ fun DirectionPad(
     }
 }
 
-/** Pojedynczy przycisk: trzymanie palca = stan wciśnięty (jak w klasycznych platformówkach). */
+/** A single button: holding the finger = pressed state (as in classic platformers). */
 @Composable
 private fun HoldButton(
     label: String,

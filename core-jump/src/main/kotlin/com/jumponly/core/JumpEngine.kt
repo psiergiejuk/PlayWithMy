@@ -80,20 +80,20 @@ class JumpEngine(
     private var nextEntityId = 1
     private var pendingLevelReload = false
 
-    // --- Płynne odtwarzanie stanu u gościa (interpolacja snapshotów) ---
+    // --- Smooth state playback for the guest (snapshot interpolation) ---
     /** Pozycje docelowe z ostatniego snapshotu: id -> [x, y]. */
     private val playerSnapTargets = HashMap<Int, FloatArray>()
     private val enemySnapTargets = HashMap<Int, FloatArray>()
     private val fireballSnapTargets = HashMap<Int, FloatArray>()
 
-    /** true = aktualnie jesteśmy w świecie pod spodem (poziom „innerWorld" aktualnej planszy). */
+    /** true = currently in the world below (the "innerWorld" level of the current board). */
     var inInnerWorld: Boolean = false
         private set
 
-    /** Indeks planszy na powierzchni, do której wracamy z podziemi. */
+    /** Index of the surface board to which we return from the underground. */
     private var surfaceLevelIndex: Int = -1
 
-    /** Kolumna na powierzchni, w której gracz pojawia się po wyjściu z rury. */
+    /** Surface column where the player appears after exiting a pipe. */
     private var surfaceReturnCol: Int = 2
     private val pendingSounds = mutableListOf<SoundEvent>()
 
@@ -117,7 +117,7 @@ class JumpEngine(
         loadDef(Levels.byIndex(index), keepPowerForms, grantRespawnGrace)
     }
 
-    /** Buduje definicję poziomu-podziemi na podstawie świata pod spodem rodziciela. */
+    /** Builds the underground-level definition from the parent's world below. */
     private fun buildInnerDef(parent: LevelDef): LevelDef? {
         val inner = parent.innerWorld ?: return null
         return LevelDef(
@@ -134,7 +134,7 @@ class JumpEngine(
         )
     }
 
-    /** Wspólny loader: przyjmuje gotową definicję (powierzchnia albo podziemia). */
+    /** Shared loader: takes a ready definition (surface or underground). */
     private fun loadDef(
         def: LevelDef,
         keepPowerForms: Boolean,
@@ -396,7 +396,7 @@ class JumpEngine(
         if (!pendingLevelReload) return false
         pendingLevelReload = false
         if (inInnerWorld) {
-            // Śmierć w podziemiach: wracamy na powierzchnię przy wejściu, z nietykalnością.
+            // Death in the underground: return to the surface at the entrance, with invulnerability.
             returnToSurface(landingCol = surfaceReturnCol, grantRespawnGrace = true)
             return true
         }
@@ -438,7 +438,7 @@ class JumpEngine(
     private fun updatePlayer(p: PlayerEntity, input: PlayerInput, dt: Float, prevPlayerX: FloatArray) {
         if (!p.alive || p.reachedGoal) return
 
-        // Wciąganie do rury: sterowanie zablokowane, gracz opada w głąb, potem teleport na wyjście.
+        // Being pulled into a pipe: controls locked, the player sinks into the depths, then teleports to the exit.
         if (p.pipeTimer > 0f) {
             p.pipeTimer = (p.pipeTimer - dt).coerceAtLeast(0f)
             p.vx = 0f
@@ -485,7 +485,7 @@ class JumpEngine(
 
         // Horizontal movement
         val onIce = p.onGround && standsOnIcyTile(p)
-        // Przejście poślizgu: opuszczając lód, gracz jeszcze krótko jezi ogonem.
+        // Slide transition: leaving the ice, the player still slides briefly.
         if (p.wasOnIce && !onIce && abs(p.vx) > 2f) {
             p.slideTimer = 0.35f
         }
@@ -503,8 +503,8 @@ class JumpEngine(
                 p.vx = if (p.vx > 0f) maxSpeed else -maxSpeed
             }
         } else {
-            // Lod: minimalny opór — gracz poślizguje, jeżeli się poruszał. Po opuszczeniu lódu
-            // krótko jeszcze jezi ogonem (slideTimer).
+            // Ice: minimal friction — the player slides if they were moving. After leaving the ice
+            // they still slide briefly (slideTimer).
             val decel = when {
                 onIce -> ICE_FRICTION
                 p.slideTimer > 0f -> SLIDE_FRICTION
@@ -545,7 +545,7 @@ class JumpEngine(
             p.vy *= 0.86f
         }
 
-        // Strzelanie — broń zależy od aktywnej broni (ogień / trójstrzał / laser / karabin)
+        // Shooting — the weapon depends on the active weapon (fire / spread / laser / rapid)
         val weapon = p.activeWeapon
         if (fireJustPressed && weapon != null && p.fireCooldown <= 0f) {
             val activePlayerFireballs = fireballs.count { !it.fromBoss }
@@ -587,7 +587,7 @@ class JumpEngine(
         p.x = p.x.coerceIn(0f, (level.width - p.width).coerceAtLeast(0f))
         resolveHorizontalTiles(p)
 
-        // Wejście do rury: stoisz nad gardzielą i naciskasz „w dół"
+        // Pipe entry: stand over the mouth and press "down"
         if (input.down && p.onGround && p.pipeTimer <= 0f) {
             val pipeIdx = findPipeUnder(p)
             if (pipeIdx >= 0) {
@@ -601,7 +601,7 @@ class JumpEngine(
             }
         }
 
-        // Zeskok z platformy one-way (kierunek w dół)
+        // Drop through a one-way platform (down direction)
         if (input.down && p.onGround && standsOnOneWayTile(p)) {
             p.dropThroughTimer = DROP_THROUGH_TIME
             p.onGround = false
@@ -617,7 +617,7 @@ class JumpEngine(
             resolvePlayerStacking(p, prevBottom, wasStandingOnId)
         }
 
-        // Kurz przy lądowaniu — wizualny feedback (rysowany przez istniejące cząstki)
+        // Landing dust — visual feedback (drawn by the existing particles)
         if (!wasOnGround && p.onGround && fallSpeed > LANDING_DUST_MIN_SPEED) {
             val strength = ((fallSpeed - LANDING_DUST_MIN_SPEED) / 10f).coerceIn(0.2f, 1f)
             spawnParticles(p.centerX, p.y + p.height, 0xFFE2E8F0, (3 + (strength * 5).toInt()))
@@ -649,7 +649,7 @@ class JumpEngine(
         WeaponKind.MEGA -> 0.55f
     }
 
-    /** Tworzy pocisk(i) dla danej broni. Współrzędne liczone od gracza, kierunek z `facingRight`. */
+    /** Creates projectile(s) for a given weapon. Coordinates counted from the player, direction from `facingRight`. */
     private fun spawnProjectiles(p: PlayerEntity, weapon: WeaponKind) {
         val dir = if (p.facingRight) 1f else -1f
         val muzzleX = if (p.facingRight) p.x + p.width else p.x - 0.35f
@@ -735,7 +735,7 @@ class JumpEngine(
         }
     }
 
-    /** Szuka rury, nad której gardzielą stoi gracz. Zwraca indeks w `level.pipes` albo -1. */
+    /** Finds the pipe over whose mouth the player stands. Returns the index in `level.pipes` or -1. */
     private fun findPipeUnder(p: PlayerEntity): Int {
         val centerCol = floor(p.centerX).toInt()
         val belowRow = floor(p.y + p.height + 0.08f).toInt()
@@ -746,7 +746,7 @@ class JumpEngine(
         }
     }
 
-    /** Wchodzi rurą do świata pod spodem. Zwraca true, jeśli się udało. */
+    /** Enters the world below via a pipe. Returns true if successful. */
     private fun enterInnerWorld(returnCol: Int): Boolean {
         val innerDef = buildInnerDef(level) ?: return false
         surfaceLevelIndex = level.index
@@ -760,7 +760,7 @@ class JumpEngine(
         return true
     }
 
-    /** Wraca na powierzchnię (po wyjściu z rury albo po śmierci w podziemiach). */
+    /** Returns to the surface (after exiting a pipe or dying in the underground). */
     private fun returnToSurface(landingCol: Int, grantRespawnGrace: Boolean) {
         val target = if (surfaceLevelIndex > 0) surfaceLevelIndex else level.index
         inInnerWorld = false
@@ -771,7 +771,7 @@ class JumpEngine(
         }
     }
 
-    /** Stawia gracza na gruncie w podanej kolumnie (na wysokości pierwszego litego kafla od dołu). */
+    /** Places the player on the ground in the given column (at the first solid tile from the bottom). */
     private fun placePlayerOnGround(col: Int) {
         for (p in players) {
             val c = col.coerceIn(0, level.width - 1)
@@ -796,7 +796,7 @@ class JumpEngine(
         }
     }
 
-    /** Kończy przejazd rurą: teleport na wyjście + ewentualna nagroda dla rury bonusowej. */
+    /** Finishes the pipe travel: teleport to the exit + optional reward for a bonus pipe. */
     private fun finishPipeTravel(p: PlayerEntity) {
         val idx = p.pipeIndex
         p.pipeIndex = -1
@@ -804,15 +804,13 @@ class JumpEngine(
         if (idx !in level.pipes.indices) return
         val spec = level.pipes[idx]
 
-        // Przejazd przez kanał rury: wizualny efekt opadania w głąb zachodzi w [updatePlayer].
+        // Pipe channel travel: the visual sinking effect happens in [updatePlayer].
         spawnParticles(p.centerX, p.centerY, 0xFF94A3B8, 10)
 
         when (spec.kind) {
-            // Rura „plusowa" (pełna monet): transport przez kanał, zbieranie monet + punkty.
-            // Jeśli na powierzchni istnieje świat pod spodem, rura prowadzi do niego (jak w Mario).
+            // "Positive" pipe (full of coins): channel transport, collecting coins + score.
+            // Coins/score are awarded on channel travel regardless of the destination.
             PipeKind.POSITIVE_FULL -> {
-                if (!inInnerWorld && enterInnerWorld(returnCol = spec.exitCol)) return
-                placePlayerOnGround(spec.exitCol)
                 coins += POSITIVE_PIPE_COINS
                 score += POSITIVE_PIPE_SCORE
                 levelCoins += POSITIVE_PIPE_COINS
@@ -821,9 +819,12 @@ class JumpEngine(
                     spawnParticles(p.centerX + (i - 2) * 0.25f, p.centerY, 0xFFFACC15, 3)
                 }
                 emitSound(SoundEvent.POWER_UP)
+                // If a surface level has an underground world, the pipe leads into it (Mario-style).
+                if (!inInnerWorld && enterInnerWorld(returnCol = spec.exitCol)) return
+                placePlayerOnGround(spec.exitCol)
             }
 
-            // Rura „minusowa" (pusta): transport w tył, traci się czas — pułapka czasowa.
+            // "Negative" pipe (empty): transport backward, loses time — a time trap.
             PipeKind.NEGATIVE_EMPTY -> {
                 placePlayerOnGround(spec.exitCol)
                 timeLeft = (timeLeft - NEGATIVE_PIPE_TIME_PENALTY_SEC).coerceAtLeast(0f)
@@ -836,7 +837,7 @@ class JumpEngine(
                 emitSound(SoundEvent.HURT)
             }
 
-            // Wyjście z podziemi na powierzchnię — w kolumnie zapisanej przy wejściu.
+            // Exit from the underground to the surface — at the column saved on entry.
             PipeKind.RETURN_TO_SURFACE -> {
                 val landing = if (inInnerWorld) surfaceReturnCol else spec.exitCol
                 returnToSurface(landingCol = landing, grantRespawnGrace = false)
@@ -844,7 +845,7 @@ class JumpEngine(
                 emitSound(SoundEvent.POWER_UP)
             }
 
-            // Zła rura: cofa do wejścia do podziemi (pętla).
+            // Wrong pipe: loops back to the underground entrance.
             PipeKind.WRONG_LOOP -> {
                 val back = level.innerWorld?.spawnCol ?: 2
                 placePlayerOnGround(back)
@@ -854,7 +855,7 @@ class JumpEngine(
         }
     }
 
-    /** Czy gracz stoi na kaflu, który jest tylko „one-way" (chmura, platforma co-op)? */
+    /** Is the player standing on a tile that is only "one-way" (cloud, co-op platform)? */
     private fun standsOnOneWayTile(p: PlayerEntity): Boolean {
         val row = floor(p.y + p.height + 0.08f).toInt()
         val leftCol = floor(p.x + 0.06f).toInt()
@@ -863,7 +864,7 @@ class JumpEngine(
         return (leftCol..rightCol).any { tileAt(row, it).oneWay }
     }
 
-    /** Czy gracz stoi na lodowym kaflu (poślizg)? */
+    /** Is the player standing on an ice tile (slide)? */
     private fun standsOnIcyTile(p: PlayerEntity): Boolean {
         val row = floor(p.y + p.height + 0.08f).toInt()
         val leftCol = floor(p.x + 0.06f).toInt()
@@ -1096,19 +1097,19 @@ class JumpEngine(
                     updateShooter(e, dt)
                 }
                 e.kind == EnemyKind.SLIDERR -> {
-                    // Lodowy płaz: szybki, poślizgliwy — po odbicia od ściany zaczyna poślizg.
+                    // Ice slider: fast, slippery — after bouncing off a wall it starts sliding.
                     e.vy = (e.vy + GRAVITY * dt).coerceAtMost(MAX_FALL_SPEED)
                     if (onSolidGround(e)) {
                         val aheadCol = floor(if (e.vx > 0f) e.x + e.width + 0.1f else e.x - 0.1f).toInt()
                         val belowRow = floor(e.y + e.height + 0.15f).toInt()
                         val ahead = tileAt(belowRow, aheadCol)
                         if (ahead.icy) {
-                            // Na lodzie: poślizg — łagodne przyspieszanie do prędkości poślizgu.
+                            // On ice: slide — gentle acceleration up to the slide speed.
                             if (abs(e.vx) < ICE_SLIDE_SPEED) {
                                 e.vx += (if (e.vx > 0f) 1f else -1f) * ICE_SLIDE_SPEED * 0.35f * dt
                             }
                         } else if (!ahead.solid) {
-                            // Krawędź — odbicie.
+                            // Edge — bounce.
                             e.vx = -e.vx
                         }
                     }
@@ -1227,7 +1228,7 @@ class JumpEngine(
         e.y = (e.baseY + kotlin.math.sin(e.animTime * 3.4f) * 0.95f).coerceIn(1.2f, level.height - 2.5f)
     }
 
-    /** Latająca wyspa-głowa: leci po prostym wzorcu lekkim falistym, rzuca pociskami w gracza. */
+    /** Flying island-head: flies in a gentle wavy straight pattern, throws projectiles at the player. */
     private fun updateSkyraid(e: EnemyEntity, dt: Float) {
         e.x += e.vx * dt
         if (e.x < e.homeX - 5f) {
@@ -1240,7 +1241,7 @@ class JumpEngine(
         e.facingRight = e.vx > 0f
         e.y = (e.baseY + kotlin.math.sin(e.animTime * 2.2f) * 1.2f).coerceIn(1.5f, level.height - 2.8f)
 
-        // Atak: rzuca pocisk w najbliższego gracza w pobliżu.
+        // Attack: throws a projectile at the nearest nearby player.
         val target = players.filter { it.alive && !it.bubbled }
             .minByOrNull { abs(it.centerX - (e.x + e.width / 2f)) }
         if (target != null) {
@@ -1295,7 +1296,7 @@ class JumpEngine(
         boss.actionTimer -= dt
         if (boss.actionTimer <= 0f) {
             val enraged = boss.kind == EnemyKind.SHADOW_BOSS && boss.hp <= 2
-            val hpHalf = boss.kind == EnemyKind.VOLCANO_KING && boss.hp <= boss.maxHp / 2
+            val hpHalf = boss.kind == EnemyKind.VOLCANO_KING && boss.hp <= boss.kind.maxHp / 2
             boss.actionTimer = when (boss.kind) {
                 EnemyKind.FROST_BOSS -> 1.85f
                 EnemyKind.SHADOW_BOSS -> if (enraged) 1.35f else 1.75f
@@ -1351,7 +1352,7 @@ class JumpEngine(
                     life = 4.0f
                 )
             } else if (boss.kind == EnemyKind.FOREST_GOLEM) {
-                // Golem rzuca dwa kamienie: jeden płaski, drugi z łukiem.
+                // The Golem throws two rocks: one flat, one with an arc.
                 fireballs += FireballEntity(
                     id = nextEntityId++,
                     fromBoss = true,
@@ -1362,7 +1363,7 @@ class JumpEngine(
                     life = 4.2f
                 )
             } else if (boss.kind == EnemyKind.VOLCANO_KING) {
-                // Król Wulkanu: w drugiej fazie wyrzuca płomienne pociski w trzech kierunkach.
+                // Volcano King: in the second phase, spits fiery projectiles in three directions.
                 fireballs += FireballEntity(
                     id = nextEntityId++,
                     fromBoss = true,
@@ -1603,7 +1604,7 @@ class JumpEngine(
                     if (!e.alive || e.squashTimer > 0f) continue
                     if (overlaps(fb.x, fb.y, 0.35f, 0.35f, e.x, e.y, e.width, e.height)) {
                         if (e.kind.isBoss) {
-                            // Buster-karabin trafi bossa dwukrotnie (podwójne uszkodzenie).
+                            // The buster-cannon hits the boss twice (double damage).
                             hitBoss(e)
                             if (fb.kind == WeaponKind.MEGA) hitBoss(e)
                         } else {
@@ -1784,9 +1785,9 @@ class JumpEngine(
                 if (p.facingRight) 1 else 0, p.form.name,
                 if (p.bubbled) 1 else 0, if (p.alive) 1 else 0,
                 f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0,
-                // dodatki po v1.9.2: broń i stan wciągania do rury
+                // additions after v1.9.2: weapon and pipe-pull state
                 p.weapon?.name ?: "-", f2(p.pipeTimer),
-                // buster-itemy: super-skok i poślizg na lodzie
+                // buster-items: super jump and ice slide
                 f2(p.superJumpTimer), f2(p.slideTimer)
             ).joinToString(",")
         }).append('~')
@@ -1828,8 +1829,8 @@ class JumpEngine(
     }
 
     fun applySnapshot(raw: String, smooth: Boolean = false) {
-        // Gość gra w 60 fps, a snapshoty przychodzą ~40 razy na sekundę: zamiast przeskakiwać
-        // do pozycji z sieci, zapamiętujemy je jako cel i dosuwamy się do nich co klatkę.
+        // The guest plays at 60 fps, and snapshots arrive ~40 times per second: instead of jumping
+        // to the network position, we store them as a target and ease toward them each frame.
         val oldPlayers = if (smooth) players.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
         val oldEnemies = if (smooth) enemies.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
         val oldFireballs = if (smooth) fireballs.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
@@ -1840,8 +1841,8 @@ class JumpEngine(
         if (hdr.size < 8) return
 
         val snapLevel = hdr[0].toIntOrNull() ?: return
-        // Nagłówek: [0]=poziom [1]=status [2]=wynik [3]=monety [4]=życia [5]=czas [6]=inner [7]=topór [8]=boss
-        // (stary format bez [6] przesuwa indeksy — rozpoznajemy go po długości)
+        // Header: [0]=level [1]=status [2]=score [3]=coins [4]=lives [5]=time [6]=inner [7]=axe [8]=boss
+        // (old format without [6] shifts indices — we detect it by length)
         val hasInnerFlag = hdr.size >= 9
         val wantInner = hasInnerFlag && hdr[6] == "1"
         val axeIdx = if (hasInnerFlag) 7 else 6
@@ -2023,8 +2024,8 @@ class JumpEngine(
     }
 
     /**
-     * Wywoływane co klatkę u gościa: płynnie dosuwa obiekty do pozycji z ostatniego snapshotu
-     * (ruch wygląda jak 60 fps zamiast skoków co ~25–65 ms) i animuje efekty, których gość
+     * Called every frame on the guest: smoothly eases objects toward the last snapshot position
+     * (motion looks like 60 fps instead of jumps every ~25–65 ms) and animates effects the guest
      * nie liczy sam, bo nie wykonuje [step].
      */
     fun advanceRemoteInterpolation(dt: Float) {
@@ -2054,10 +2055,10 @@ class JumpEngine(
     companion object {
         const val FIXED_DT = 1f / 60f
 
-        /** Powyżej tylu kafelków różnicy uznajemy, że to teleport/odrodzenie — skok bez wygładzania. */
+        /** Above this many tiles of difference we treat it as a teleport/respawn — a jump without smoothing. */
         const val SNAP_HARD_DISTANCE = 5f
 
-        /** Stała czasowa dosuwania do pozycji z snapshotu (sekundy). */
+        /** Time constant for easing toward the snapshot position (seconds). */
         const val SNAP_SMOOTH_TAU = 0.045f
         const val WALK_SPEED = 6.2f
         const val RUN_SPEED = 8.8f
@@ -2065,11 +2066,11 @@ class JumpEngine(
         const val AIR_ACCEL = 22f
         const val GROUND_FRICTION = 32f
         const val AIR_FRICTION = 8f
-        /** Opór na lodzie — ułamkowy wobec normalnego; gracz długo jezi ogonem. */
+        /** Ice friction — a fraction of normal; the player slides long. */
         const val ICE_FRICTION = 2.2f
-        /** Wzmocniony opór w trakcie poślizgu po opuszczeniu lódu (powoli wraca do normy). */
+        /** Strengthened friction during sliding after leaving ice (gradually returns to normal). */
         const val SLIDE_FRICTION = 8f
-        /** Prędkość maksymalna poślizgu po lodzie — nieco wyższa niż bieg. */
+        /** Max ice-slide speed — slightly higher than running. */
         const val ICE_SLIDE_SPEED = 10.5f
         const val GRAVITY = 38.0f
         const val JUMP_VY = -16.8f
@@ -2081,34 +2082,34 @@ class JumpEngine(
         const val ENEMY_SPEED = 2.1f
         const val SHELL_SPEED = 11.0f
 
-        /** Jak długo po naciśnięciu „w dół" gracz ignoruje kolizję platformy one-way. */
+        /** How long after pressing "down" the player ignores one-way platform collision. */
         const val DROP_THROUGH_TIME = 0.22f
 
-        /** Czas „wciągania" gracza do rury (opadanie + teleport na wyjściu). */
+        /** Time to pull the player into a pipe (sinking + teleport to the exit). */
         const val PIPE_TRAVEL_TIME = 0.45f
 
-        /** Kwota drami czasu za przejazd przez rurę pustą (minusową). */
+        /** Amount of time drained for traveling through an empty (negative) pipe. */
         const val NEGATIVE_PIPE_TIME_PENALTY_SEC = 8f
 
-        /** Kwota monet zbieranych podczas przejazdu przez rurę pełną (plusową). */
+        /** Number of coins collected while traveling through a full (positive) pipe. */
         const val POSITIVE_PIPE_COINS = 5
 
-        /** Kwota punktów za przejazd przez rurę pełną. */
+        /** Score amount for traveling through a full (positive) pipe. */
         const val POSITIVE_PIPE_SCORE = 500
 
         /** Czas trwania buster-itema „super-skok". */
         const val SUPER_JUMP_DURATION = 9.0f
 
-        /** Wielokrotność siły skoku dla super-skoku. */
+        /** Multiplier of jump force for the super jump. */
         const val SUPER_JUMP_VY = -22.5f
 
-        /** Prędkość pocisku buster-karabinu (MEGA) oraz jego odruchu. */
+        /** Projectile speed of the buster-cannon (MEGA) and its recoil. */
         const val MEGA_FIRE_VX = 16.0f
 
-        /** Minimalna prędkość opadania, przy której lądowanie podnosi kurz. */
+        /** Minimum fall speed at which landing raises dust. */
         const val LANDING_DUST_MIN_SPEED = 7f
 
-        /** Okno nietykalności po odrodzeniu — gracz migocze i nie traci życia od wrogów/kolców. */
+        /** Invulnerability window after respawn — the player blinks and loses no lives to enemies/spikes. */
         const val SPAWN_INVULN_SEC = 2.0f
     }
 }

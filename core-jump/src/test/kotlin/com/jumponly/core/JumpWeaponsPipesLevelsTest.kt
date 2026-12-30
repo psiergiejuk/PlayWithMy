@@ -9,7 +9,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 
 /**
- * Nowe mechaniki: dłuższe plansze, rury (bonus w przód / kara w tył) i cztery bronie.
+ * New mechanics: longer boards, pipes (bonus forward / penalty backward) and four weapons.
  */
 class JumpWeaponsPipesLevelsTest {
 
@@ -41,7 +41,7 @@ class JumpWeaponsPipesLevelsTest {
             assertTrue(lvl.pipes.isNotEmpty(), "Level ${lvl.code} should contain at least one pipe")
 
             for (pipe in lvl.pipes) {
-                // wejście: nad kolumną gardzieli musi być kafel PIPE_TL/TR, a nad nim pusto
+                // entry: above the mouth column there must be a PIPE_TL/TR tile, and empty above it
                 val mouthRow = (0 until lvl.height).firstOrNull { r ->
                     grid[r][pipe.entryCol] == TileType.PIPE_TL || grid[r][pipe.entryCol + 1] == TileType.PIPE_TR
                 }
@@ -49,7 +49,7 @@ class JumpWeaponsPipesLevelsTest {
                 val row = mouthRow!!
                 assertTrue(!grid[row - 1][pipe.entryCol].solid, "Level ${lvl.code}: pipe mouth is covered")
 
-                // wyjście: musi być grunt i dwie wolne komórki nad nim
+                // exit: there must be ground and two free cells above it
                 val groundRow = (lvl.height - 1 downTo 1).firstOrNull { r ->
                     grid[r][pipe.exitCol].solid && !grid[r - 1][pipe.exitCol].solid
                 }
@@ -71,7 +71,7 @@ class JumpWeaponsPipesLevelsTest {
                 "Level ${lvl.code} should offer a weapon pickup"
             )
 
-            // świat pod spodem
+            // the world below
             val inner = lvl.innerWorld
             assertNotNull(inner, "Level ${lvl.code} should have an underground world")
             val innerRows = inner!!.rows
@@ -378,7 +378,7 @@ class JumpWeaponsPipesLevelsTest {
         }
     }
 
-    // ---------------- nowe mechaniki: poślizg na lodzie, super-skok, buster-karabin ----------------
+    // ---------------- new mechanics: ice slide, super jump, buster-cannon ----------------
 
     @Test
     fun positivePipePaysCoinsAndScore() {
@@ -404,20 +404,21 @@ class JumpWeaponsPipesLevelsTest {
 
     @Test
     fun iceTileSlidesPlayerForward() {
-        // Lodowe poziomy (17) mają pole lódu — gracz po jego przejściu jezi ogonem.
+        // Ice levels (17) have an ice field — the player slides after moving across it.
         val engine = JumpEngine(initialLevelIndex = 17, mode = GameMode.SOLO)
         val p = engine.players.first()
         val ice = findTile(engine, TileType.ICE)
         assertNotNull(ice, "level 17 should contain ice tiles")
-        val iceCol = ice!!.second
-        // Wrzuć gracza na lód z wyraźną prędkością w prawo.
-        p.x = (iceCol - 2).toFloat()
-        p.y = 10f
+        val iceRow = ice!!.first
+        val iceCol = ice.second
+        // Place the player standing directly on top of the ice surface.
+        p.x = iceCol.toFloat()
+        p.y = (iceRow - p.height).coerceAtLeast(0f)
         p.vx = JumpEngine.ICE_SLIDE_SPEED
         p.vy = 0f
         p.onGround = true
         repeat(3) { engine.step(dt, PlayerInput.IDLE) }
-        // Bez inputu poślizg powinien utrzymać prędkość (ograniczoną prędkością poślizgu).
+        // Without input, the slide should keep the speed (bounded by the slide speed).
         assertTrue(
             p.vx > 3f,
             "player should keep sliding on ice, vx=${p.vx}"
@@ -428,23 +429,23 @@ class JumpWeaponsPipesLevelsTest {
     fun superJumpItemGivesHigherJump() {
         val engine = JumpEngine(initialLevelIndex = 17, mode = GameMode.SOLO)
         val p = engine.players.first()
-        // Zdejmij wpływ lódu: wstaw gracza na zwykły grunt.
+        // Remove ice influence: place the player on regular ground (row 12).
         p.x = 2f
-        p.y = 10f
+        p.y = 11.1f
         p.vx = 0f
         p.vy = 0f
         p.onGround = true
         p.superJumpTimer = 0f
         repeat(3) { engine.step(dt, PlayerInput.IDLE) }
 
-        // Normalny skok.
+        // Normal jump.
         engine.step(dt, PlayerInput(jumpHeld = true))
         val normalVy = p.vy
         repeat(20) { engine.step(dt, PlayerInput.IDLE) }
         p.onGround = true
         p.vy = 0f
 
-        // Super-skok.
+        // Super jump.
         p.superJumpTimer = JumpEngine.SUPER_JUMP_DURATION
         engine.step(dt, PlayerInput(jumpHeld = true))
         val superVy = p.vy
@@ -459,22 +460,24 @@ class JumpWeaponsPipesLevelsTest {
     fun megaWeaponFiresAndHitsBossTwice() {
         val engine = JumpEngine(initialLevelIndex = 1, mode = GameMode.SOLO)
         val p = engine.players.first()
+        // Let the player settle on the ground first.
+        repeat(5) { engine.step(dt, PlayerInput.IDLE) }
         p.weapon = WeaponKind.MEGA
         p.fireCooldown = 0f
         engine.step(dt, PlayerInput(firePressed = true))
         val shots = engine.fireballs.filter { !it.fromBoss && it.kind == WeaponKind.MEGA }
         assertEquals(1, shots.size, "mega should fire a single buster shot")
 
-        // Wstaw bossa przed gracza i sprawdź podwójne trafienie.
+        // Place a boss overlapping the fireball path right in front of the player.
         val boss = EnemyEntity(
             id = 999, kind = EnemyKind.FOREST_GOLEM,
-            x = p.x + 1.5f, y = p.y, vx = 0f
+            x = p.x + 0.5f, y = p.y, vx = 0f
         )
         engine.enemies += boss
         val hpBefore = boss.hp
-        engine.step(dt, PlayerInput.IDLE)
-        engine.step(dt, PlayerInput.IDLE)
-        // MEGA trafi dwukrotnie — hp spadnie o 2.
+        // Step enough times for the fireball to collide with the boss.
+        repeat(5) { engine.step(dt, PlayerInput.IDLE) }
+        // MEGA hits the boss twice — hp drops by 2.
         assertEquals(hpBefore - 2, boss.hp, "mega should hit boss twice")
     }
 
@@ -510,7 +513,7 @@ class JumpWeaponsPipesLevelsTest {
         p.vx = 0f
         p.vy = 0f
         p.onGround = true
-        // upewnij się, że gracz stoi stabilnie na gardzieli
+        // make sure the player stands steadily on the mouth
         repeat(4) { engine.step(dt, PlayerInput.IDLE) }
     }
 

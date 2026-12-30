@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.random.Random
 
-/** Co ile gospodarz wysyła snapshot stanu gry (~40 razy na sekundę — dość, by gość płynnie interpolował). */
+/** How often the host sends the game-state snapshot (~40 times per second — enough for the guest to interpolate smoothly). */
 private const val JUMP_SNAPSHOT_INTERVAL_MS = 24L
 
 @Composable
@@ -163,7 +163,7 @@ private fun OnlineFourGame(
     var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
     val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
 
-    /** Gracz, którego ruchy oczekujemy od drugiej strony (do walidacji przychodzących ruchów). */
+    /** The player whose moves we expect from the other side (to validate incoming moves). */
     val peerPlayer = when (activeGame.mode) {
         OnlinePlayMode.VS_FRIEND ->
             if (activeGame.isHost) com.fouronly.core.Player.PLAYER_2 else com.fouronly.core.Player.PLAYER_1
@@ -231,7 +231,7 @@ private fun OnlineFourGame(
             when (msg.optString("type")) {
                 "four_drop" -> {
                     val col = msg.optInt("col", -1)
-                    // Zastrzegamy przed wstawianiem ruchów w cudzą kolejkę (host może mieć wstęp do gry gościa).
+                    // We guard against inserting moves into a foreign queue (the host may have access to the guest's game).
                     if (col >= 0 && state.currentPlayer == peerPlayer && controller.playColumn(col)) {
                         state = controller.state
                         triggerHostAiIfNeeded()
@@ -319,7 +319,7 @@ private fun OnlineCheckersGame(
     var recordedGameOver by remember(activeGame) { mutableStateOf(false) }
     val startedAtMs = remember(activeGame) { System.currentTimeMillis() }
 
-    /** Gracz, którego ruchy oczekujemy od drugiej strony (do walidacji przychodzących ruchów). */
+    /** The player whose moves we expect from the other side (to validate incoming moves). */
     val peerPlayer = when (activeGame.mode) {
         OnlinePlayMode.VS_FRIEND ->
             if (activeGame.isHost) com.checkersonly.core.Player.BLACK else com.checkersonly.core.Player.WHITE
@@ -391,7 +391,7 @@ private fun OnlineCheckersGame(
         onlineViewModel.p2pMessages.collect { msg ->
             when (msg.optString("type")) {
                 "checkers_move" -> {
-                    // Zastrzegamy przed wstawianiem ruchów w cudzą kolejkę (host może mieć wstęp do gry gościa).
+                    // We guard against inserting moves into a foreign queue (the host may have access to the guest's game).
                     if (state.currentPlayer != peerPlayer) return@collect
                     val from = com.checkersonly.core.Pos(msg.getInt("fr"), msg.getInt("fc"))
                     val to = com.checkersonly.core.Pos(msg.getInt("tr"), msg.getInt("tc"))
@@ -682,13 +682,13 @@ private fun OnlineJumpGame(
             p2Character = com.jumponly.core.HeroCharacter.LUMI
         )
     }
-    // Wybór sterowania (drążek / 4 przyciski) obowiązuje też w co-opie — bierzemy go z ustawień Jump Bros.
+    // The control choice (stick / 4 buttons) also applies in co-op — we take it from the Jump Bros settings.
     val jumpContext = LocalContext.current
     val jumpRepo = remember(jumpContext) { JumpRepository(jumpContext.applicationContext) }
     val jumpSettings by jumpRepo.settingsFlow.collectAsStateWithLifecycle(initialValue = GameSettings())
 
     var remoteGuestInput by remember(activeGame) { mutableStateOf(com.jumponly.core.PlayerInput.IDLE) }
-    // Licznik czasu wysyłki trzymamy poza stanem Compose — inaczej co ~24 ms wymuszał rekombinację.
+    // We keep the send-timing counter outside Compose state — otherwise it forced recomposition every ~24 ms.
     val snapClock = remember(activeGame) { longArrayOf(0L) }
     val snapSeq = remember(activeGame) { intArrayOf(0) }
     var lastSnapSeqApplied by remember(activeGame) { mutableIntStateOf(-1) }
@@ -702,13 +702,13 @@ private fun OnlineJumpGame(
                 "jump_in" -> {
                     if (isHost) {
                         remoteGuestInput = com.jumponly.core.PlayerInput.decode(msg.optString("d", "00000"))
-                        // nowe wejście -> wyślij stan od razu, bez czekania na kolejny tick wysyłki
+                        // new input -> send the state immediately, without waiting for the next send tick
                         snapClock[0] = 0L
                     }
                 }
                 "jump_snap" -> {
                     if (!isHost) {
-                        // Kanał bez retransmisji: pakiety mogą się wyprzedzić, więc bierzemy tylko nowsze.
+                        // Channel without retransmission: packets can overtake each other, so we take only the newer ones.
                         val seq = msg.optInt("q", -1)
                         if (seq < 0 || seq > lastSnapSeqApplied) {
                             lastSnapSeqApplied = seq
@@ -809,9 +809,9 @@ private fun OnlineJumpGame(
                     if (now - snapClock[0] >= JUMP_SNAPSHOT_INTERVAL_MS) {
                         snapClock[0] = now
                         snapSeq[0] += 1
-                        // Snapshoty to rdzeń synchronizacji: muszą trafić do gościa bez strat
-                        // pakietów. Kanał rozgrywki (maxRetransmits=0) traci pakiety i powoduje
-                        // „rwianie" obrazu gościa — dlatego wysyłamy przez zaufany kanał.
+                        // Snapshots are the core of synchronization: they must reach the guest without packet
+                        // loss. The gameplay channel (maxRetransmits=0) loses packets and causes
+                        // the guest's image to "tear" — so we send through a reliable channel.
                         onlineViewModel.sendP2pMessage(
                             JSONObject()
                                 .put("type", "jump_snap")
@@ -1518,7 +1518,7 @@ private fun OnlineTicTacToeGame(
         }
     }
 
-    /** Znak, którego ruchy oczekujemy od drugiej strony (do walidacji przychodzących ruchów). */
+    /** The sign whose moves we expect from the other side (to validate incoming moves). */
     val peerMark = when (activeGame.mode) {
         OnlinePlayMode.VS_FRIEND ->
             if (activeGame.isHost) com.tictactoeonly.app.ui.TttMark.O else com.tictactoeonly.app.ui.TttMark.X
@@ -1531,7 +1531,7 @@ private fun OnlineTicTacToeGame(
             when (msg.optString("type")) {
                 "ttt_move" -> {
                     val idx = msg.optInt("idx", -1)
-                    // Zastrzegamy przed wstawianiem ruchów w cudzą kolejkę (host może mieć wstęp do gry gościa).
+                    // We guard against inserting moves into a foreign queue (the host may have access to the guest's game).
                     if (idx in 0..8 && state.currentTurn == peerMark && controller.playCell(idx)) {
                         state = controller.state
                         triggerHostAiIfNeeded()
@@ -1660,7 +1660,7 @@ private fun OnlineBattleshipGame(
                     maybeStartOnlineBattle()
                 }
                 "bs_shot" -> {
-                    // Strzał od znajomych wpływa tylko w ich kolejce — zabezpieczenie przed wstawianiem strzałów w cudzą turę.
+                    // A shot from friends only enters their queue — protection against inserting shots into a foreign turn.
                     if (state.isPlayerTurn) return@collect
                     val pos = com.battleshiponly.app.ui.BsPos(msg.optInt("r", -1), msg.optInt("c", -1))
                     val res = state.playerBoard.receiveShot(pos) ?: return@collect
@@ -1700,7 +1700,7 @@ private fun OnlineBattleshipGame(
                     )
                 }
                 "bs_result" -> {
-                    // Aktywujemy wynik tylko dla własnego wystrzału, którego czekającego potwierdzenia.
+                    // We activate the score only for our own shot that awaits confirmation.
                     if (!awaitingShotAck) return@collect
                     awaitingShotAck = false
                     val pos = com.battleshiponly.app.ui.BsPos(msg.optInt("r", -1), msg.optInt("c", -1))

@@ -38,15 +38,15 @@ enum class PowerForm { SMALL, BIG, FIRE }
 
 /** Bronie „jak w Contra". `FIRE` to klasyczny kwiat ognia; reszta to pickupy z planszy. */
 enum class WeaponKind {
-    /** Kula ognia: lekki łuk, odbija się od podłogi. */
+    /** Fireball: a light arc, bounces off the floor. */
     FIRE,
-    /** Trójstrzał: trzy pociski w wachlarzu. */
+    /** Spread: three projectiles in a fan. */
     SPREAD,
     /** Laser: bardzo szybki, bez grawitacji. */
     LASER,
-    /** Karabin: szybkie, tanie pociski, krótki cooldown. */
+    /** Rapid: fast, cheap projectiles, short cooldown. */
     RAPID,
-    /** Buster-karabin: pojedynczy, silny pocisk o dużym uszkodzeniu i odruchu. */
+    /** Buster-cannon: a single, powerful projectile with strong recoil. */
     MEGA
 }
 
@@ -54,12 +54,12 @@ enum class TileType(
     val solid: Boolean = false,
     val oneWay: Boolean = false,
     val hazard: Boolean = false,
-    /** Lodowe gruncie: solid, ale poślizgliwe — gracz po jej opuszczeniu długo jezi ogonem. */
+    /** Icy ground: solid, but slippery — the player slides long after leaving it. */
     val icy: Boolean = false
 ) {
     EMPTY,
     GROUND(solid = true),
-    /** Lodowe grunty: solid, ale poślizgliwe — po opuszczeniu gracz długo jezi ogonem. */
+    /** Ice ground: solid, but slippery — the player slides long after leaving it. */
     ICE(solid = true, icy = true),
     BRICK(solid = true),
     QUESTION_COIN(solid = true),
@@ -93,13 +93,13 @@ enum class EnemyKind {
     SHOOTER,
     FROST_BOSS,
     SHADOW_BOSS,
-    /** Lodowy płaz: porusza się po lodzie szybko i poślizgliwie, nie da się zhamować. */
+    /** Ice slider: moves fast and slippery on ice, cannot be stomped. */
     SLIDERR,
-    /** Latająca wyspa-głowa: leci po prostym wzorcu, rzuca pociskami. */
+    /** Flying island-head: flies in a straight pattern, throws projectiles. */
     SKYRAID,
-    /** Kolossalny Golem Lasu: duży, wolny, atakuje stompem i wyrzuca kamienie. */
+    /** Colossal Forest Golem: large, slow, attacks by stomping and throwing rocks. */
     FOREST_GOLEM,
-    /** Wielki Król Wulkanu: finałowy boss erupcyjny z dwiema  fazami. */
+    /** Great Volcano King: final erupting boss with two phases. */
     VOLCANO_KING;
 
     val isBoss: Boolean
@@ -146,9 +146,9 @@ enum class ItemKind {
     WEAPON_SPREAD,
     WEAPON_LASER,
     WEAPON_RAPID,
-    /** Buster-karabin: silny pocisk z odruchem (nowa broń). */
+    /** Buster-cannon: powerful projectile with recoil (new weapon). */
     WEAPON_MEGA,
-    /** Buster-item: super-skok — długie, wyższe skoki przez okres. */
+    /** Buster-item: super jump — long, higher jumps for a period. */
     SUPER_JUMP
 }
 
@@ -176,7 +176,7 @@ data class PlayerInput(
     val jumpHeld: Boolean = false,
     val runHeld: Boolean = false,
     val firePressed: Boolean = false,
-    /** Kierunek w dół (wirtualny joystick / D-pad). Wejście do rury, zeskok z platformy „one-way". */
+    /** Down direction (virtual joystick / D-pad). Pipe entry, drop through one-way platforms. */
     val down: Boolean = false
 ) {
     fun encode(): String = buildString {
@@ -199,7 +199,7 @@ data class PlayerInput(
                 jumpHeld = raw[2] == '1',
                 runHeld = raw[3] == '1',
                 firePressed = raw[4] == '1',
-                // 6. znak dodano po v1.9.2 — starsi rozmówcy P2P wysyłają 5 znaków i po prostu nie mają osi Y.
+                // 6th char added after v1.9.2 — older P2P peers send 5 chars and simply have no Y axis.
                 down = raw.length > 5 && raw[5] == '1'
             )
         }
@@ -219,20 +219,20 @@ data class PlayerEntity(
     var coyoteTimer: Float = 0f,
     var jumpBufferTimer: Float = 0f,
     var hurtTimer: Float = 0f,
-    /** > 0 = gracz właśnie zeskoczył z platformy one-way i ignoruje jej kolizję. */
+    /** > 0 = the player just dropped off a one-way platform and ignores its collision. */
     var dropThroughTimer: Float = 0f,
-    /** Aktywna broń z pickupu; `null` = brak (formularz FIRE i tak daje broń, patrz [activeWeapon]). */
+    /** Active weapon from a pickup; `null` = none (FIRE form still gives a weapon, see [activeWeapon]). */
     var weapon: WeaponKind? = null,
-    /** > 0 = trwa wciąganie do rury; sterowanie zablokowane, gracz opada „w głąb". */
+    /** > 0 = being pulled into a pipe; controls locked, the player sinks "into the depths". */
     var pipeTimer: Float = 0f,
-    /** Indeks użytej rury w `LevelDef.pipes` (-1 = brak). */
+    /** Index of the used pipe in `LevelDef.pipes` (-1 = none). */
     var pipeIndex: Int = -1,
     var starTimer: Float = 0f,
-    /** > 0 = aktywny buster-item „super-skok": wyższe, dłuższe skoki. */
+    /** > 0 = active buster-item "super jump": higher, longer jumps. */
     var superJumpTimer: Float = 0f,
-    /** > 0 = gracz poślizguje po lodzie (trwa przez krótki okres po opuszczeniu lódu). */
+    /** > 0 = the player is sliding on ice (lasts briefly after leaving the ice). */
     var slideTimer: Float = 0f,
-    /** Poprzednia klatka: czy gracz stał na lodzie (do przejścia poślizgu po opuszczeniu). */
+    /** Previous frame: whether the player stood on ice (for slide transition after leaving). */
     var wasOnIce: Boolean = false,
     var fireCooldown: Float = 0f,
     var bubbled: Boolean = false,
@@ -249,7 +249,7 @@ data class PlayerEntity(
     val centerX: Float get() = x + width * 0.5f
     val centerY: Float get() = y + height * 0.5f
 
-    /** Broń faktycznie używana: pickup albo kwiat ognia (formularz FIRE). */
+    /** The weapon actually used: pickup or fire flower (FIRE form). */
     val activeWeapon: WeaponKind?
         get() = weapon ?: if (form == PowerForm.FIRE) WeaponKind.FIRE else null
 }
@@ -295,7 +295,7 @@ data class FireballEntity(
     var vy: Float = 0f,
     var life: Float = 3.0f,
     var alive: Boolean = true,
-    /** Rodzaj pocisku gracza (dla pocisków wrogów bez znaczenia). */
+    /** Player projectile type (irrelevant for enemy projectiles). */
     val kind: WeaponKind = WeaponKind.FIRE
 )
 
@@ -358,31 +358,31 @@ data class EnemySpawn(
 
 enum class PipeKind {
     /**
-     * Rura „plusowa" (pełna monet): transportuje gracza przez kanał pod rurą.
+     * "Positive" pipe (full of coins): transports the player through the pipe channel.
      * Podczas przejazdu zbiera monety i dodaje punkty; wychodzi w kierunku przodu.
      */
     POSITIVE_FULL,
     /**
-     * Rura „minusowa" (pusta): transportuje gracza przez kanał pod rurą.
-     * Podczas przejazdu traci czas (timeLeft) — pułapka czasowa; wychodzi w tył.
+     * "Negative" pipe (empty): transports the player through the pipe channel.
+     * During travel it loses time (timeLeft) — a time trap; exits backward.
      */
     NEGATIVE_EMPTY,
-    /** Rura w podziemiach: wyjście na powierzchnię w kolumnie [PipeSpec.exitCol]. */
+    /** Underground pipe: exit to the surface at column [PipeSpec.exitCol]. */
     RETURN_TO_SURFACE,
-    /** Zła rura w podziemiach: cofa do wejścia do podziemi (pętla, traci się czas). */
+    /** Wrong pipe in the underground: loops back to the underground entrance (wastes time). */
     WRONG_LOOP
 }
 
 /**
- * Świat pod spodem („inner world"): osobna, mniejsza plansza z ekstra monetami,
- * do której wchodzi się rurą i z której wraca się rurą.
+ * The world below ("inner world"): a separate, smaller board with extra coins,
+ * entered via a pipe and exited via a pipe.
  */
 data class InnerWorldDef(
     val rows: List<String>,
     val timeLimitSec: Int = 150,
-    /** Rury wewnątrz podziemi: RETURN_TO_SURFACE i WRONG_LOOP. */
+    /** Pipes inside the underground: RETURN_TO_SURFACE and WRONG_LOOP. */
     val pipes: List<PipeSpec> = emptyList(),
-    /** Kolumna, w której gracz pojawia się po wejściu do podziemi. */
+    /** Column where the player appears after entering the underground. */
     val spawnCol: Int = 2
 ) {
     val height: Int get() = rows.size
@@ -390,8 +390,8 @@ data class InnerWorldDef(
 }
 
 /**
- * Wejście do rury. [entryCol] to kolumna gardzieli (gracz staje nad nią i naciska „w dół"),
- * [exitCol] to kolumna wyjścia — gracz pojawia się nad gruntem w tej kolumnie.
+ * Pipe entrance. [entryCol] is the mouth column (the player stands over it and presses "down"),
+ * [exitCol] is the exit column — the player appears over ground in this column.
  */
 data class PipeSpec(
     val entryCol: Int,
@@ -408,20 +408,20 @@ data class LevelDef(
     val rows: List<String>,
     val timeLimitSec: Int = 180,
     val platforms: List<PlatformSpec> = emptyList(),
-    /** Rury, do których można wejść (wejście = stanąć nad [PipeSpec.entryCol] i nacisnąć „w dół"). */
+    /** Pipes that can be entered (entry = stand over [PipeSpec.entryCol] and press "down"). */
     val pipes: List<PipeSpec> = emptyList(),
-    /** Świat pod spodem, do którego prowadzą rury bonusowe (null = brak podziemi). */
+    /** The world below, reached via bonus pipes (null = no underground). */
     val innerWorld: InnerWorldDef? = null
 ) {
     val height: Int get() = rows.size
     val width: Int get() = rows.firstOrNull()?.length ?: 0
 }
 
-/** Sposób sterowania w grze: analogowy drążek albo cztery stałe przyciski kierunkowe. */
+/** In-game control scheme: analog stick or four fixed directional buttons. */
 enum class ControlScheme {
-    /** Wirtualny drążek (jak w PUBG): analogowe wychylenie, martwa strefa, auto-bieg. */
+    /** Virtual stick (like PUBG): analog tilt, dead zone, auto-run. */
     STICK,
-    /** Cztery stałe przyciski: ◀ ▶ ▲ (skok) ▼ (zeskok z platformy / wejście w rurę). */
+    /** Four fixed buttons: ◀ ▶ ▲ (jump) ▼ (drop through platform / enter pipe). */
     DPAD
 }
 

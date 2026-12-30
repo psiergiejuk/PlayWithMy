@@ -101,7 +101,7 @@ fun GameScreen(
     var jumpHeld by remember { mutableStateOf(false) }
     var runHeld by remember { mutableStateOf(false) }
     var fireHeld by remember { mutableStateOf(false) }
-    // Oś Y wirtualnego drążka (w dół = zeskok z platformy / wejście do rury) i auto-bieg.
+    // Virtual stick Y axis (down = drop through platform / enter pipe) and auto-run.
     var downHeld by remember { mutableStateOf(false) }
     var stickRun by remember { mutableStateOf(false) }
 
@@ -126,11 +126,11 @@ fun GameScreen(
     )
     val currentInputState by rememberUpdatedState(currentInput)
 
-    // Wejście wysyłamy z pętli klatki tylko wtedy, gdy naprawdę się zmieniło — mniej pakietów i brak
-    // gubionych zdarzeń (LaunchedEffect anulował się przy szybkich zmianach kierunku).
+    // We send input from the frame loop only when it actually changed — fewer packets and no
+    // lost events (LaunchedEffect canceled itself on rapid direction changes).
     val lastSentInputCode = remember { arrayOfNulls<String>(1) }
 
-    // Auto-bieg z drążka nie istnieje w trybie 4 przycisków — czyścimy go po przełączeniu sterowania.
+    // Auto-run from the stick does not exist in 4-button mode — we clear it after switching controls.
     LaunchedEffect(controlScheme) {
         if (controlScheme == com.jumponly.core.ControlScheme.DPAD) stickRun = false
     }
@@ -178,8 +178,8 @@ fun GameScreen(
                         onHostStepState?.invoke()
                     }
                 } else {
-                    // Gość nie liczy gry — dosuwa obiekty do pozycji z ostatniego snapshotu,
-                    // dzięki czemu ruch wygląda płynnie mimo ~40 snapshotów na sekundę.
+                    // The guest does not run the game — it eases objects toward the last snapshot position,
+                    // so motion looks smooth despite ~40 snapshots per second.
                     engine.advanceRemoteInterpolation(dt)
                     engine.drainSoundEvents()
                 }
@@ -415,13 +415,13 @@ fun GameScreen(
             ) {
                 when (controlScheme) {
                     com.jumponly.core.ControlScheme.STICK -> {
-                        // Wirtualny drążek (jak w PUBG): analogowe wychylenie, martwa strefa, auto-bieg.
+                        // Virtual stick (like in PUBG): analog deflection, dead zone, auto-run.
                         VirtualJoystick(
                             sizeDp = 186.dp,
                             knobDp = 76.dp,
                             onVectorChange = { x, y ->
                                 // Histereza: wchodzimy w kierunek przy 0.18, wychodzimy przy 0.10 —
-                                // wcześniejsze 0.02 powodowało migotanie lewo/prawo i lawinę pakietów w co-opie.
+                                // the previous 0.02 caused left/right flicker and a packet flood in co-op.
                                 leftHeld = if (leftHeld) x < -0.10f else x < -0.18f
                                 rightHeld = if (rightHeld) x > 0.10f else x > 0.18f
                                 downHeld = y > 0.55f
@@ -431,7 +431,7 @@ fun GameScreen(
                     }
 
                     com.jumponly.core.ControlScheme.DPAD -> {
-                        // Cztery stałe przyciski: ▲ = skok, ▼ = zeskok z platformy / wejście w rurę.
+                        // Four fixed buttons: ▲ = jump, ▼ = drop through platform / enter pipe.
                         DirectionPad(
                             buttonSizeDp = 62,
                             leftHeld = leftHeld,
@@ -631,7 +631,7 @@ private fun DrawScope.drawGameWorld(
         }
     }
 
-    // Rury nie są oznaczane — gracz sam odkrywa, która prowadzi w dół (i która w podziemiach cofa).
+    // Pipes are not marked — the player discovers themselves which leads down (and which loops back underground).
 
     // Moving platforms
     for (pl in engine.platforms) {
@@ -653,7 +653,7 @@ private fun DrawScope.drawGameWorld(
         )
     }
 
-    // Podziemia: lekkie przyciemnienie całego świata (czytelny sygnał „jesteś pod spodem")
+    // Underground: slight darkening of the whole world (a clear "you are below" signal)
     if (engine.inInnerWorld) {
         drawRect(color = Color(0xFF020617).copy(alpha = 0.28f))
     }
@@ -845,7 +845,7 @@ private fun DrawScope.drawTile(
             drawRect(color = mortar, topLeft = Offset(x, y), size = Size(s, s), style = Stroke(width = 1.5f))
         }
         TileType.ICE -> {
-            // Lodowe grunty: przezroczysta, połyskująca powierzchnia z efektem poślizgu.
+            // Icy ground: transparent, glistening surface with a sliding effect.
             drawRect(color = Color(0xFF7DD3FC).copy(alpha = 0.85f), topLeft = Offset(x, y), size = Size(s + 0.5f, s + 0.5f))
             drawRect(color = Color(0xFFE0F2FE).copy(alpha = 0.55f), topLeft = Offset(x + 1f, y + 1f), size = Size(s - 2f, s * 0.3f))
             // Przecieki lodu
@@ -1034,13 +1034,13 @@ private fun DrawScope.drawItem(item: ItemEntity, x: Float, y: Float, s: Float, t
             drawLine(body, Offset(cx - r * 0.4f, cy + r * 0.55f), Offset(cx + r * 0.4f, cy + r * 0.55f), strokeWidth = 3f)
         }
         ItemKind.SUPER_JUMP -> {
-            // Buster-item „super-skok": znak błyskawicznego skoku.
+            // Buster-item "super jump": lightning-jump mark.
             val pulse = 0.85f + abs(sin(time * 5f + item.id)) * 0.15f
             val cx = x + s * 0.36f
             val cy = y + s * 0.4f
             drawCircle(color = Color(0xFFA3E635).copy(alpha = pulse), radius = s * 0.3f, center = Offset(cx, cy))
             drawCircle(color = Color(0xFFA3E635).copy(alpha = pulse), radius = s * 0.3f, center = Offset(cx, cy), style = Stroke(width = 2.5f))
-            // Znak minusa przez koło (super-skok w górę)
+            // Minus sign through a circle (super jump up)
             drawLine(Color.White, Offset(cx - s * 0.12f, cy), Offset(cx + s * 0.12f, cy), strokeWidth = 3f)
             drawLine(Color.White, Offset(cx, cy - s * 0.12f), Offset(cx, cy + s * 0.12f), strokeWidth = 3f)
         }
@@ -1132,21 +1132,21 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
             drawCircle(Color(0xFFFDE047), radius = w * 0.11f, center = Offset(x + w * 0.5f, ey + h * 0.52f))
         }
         EnemyKind.SLIDERR -> {
-            // Lodowy płaz: szorstka, zielono-lodowa skóra z ogonem sklejającym po lodzie.
+            // Ice slider: rough, green-icy skin with a tail sliding over ice.
             drawRoundRect(color = Color(0xFF0E7490), topLeft = Offset(x, ey + h * 0.2f), size = Size(w, h * 0.8f), cornerRadius = CornerRadius(w * 0.3f, w * 0.3f))
             drawRoundRect(color = Color(0xFF67E8F9).copy(alpha = 0.5f), topLeft = Offset(x + w * 0.1f, ey + h * 0.3f), size = Size(w * 0.8f, h * 0.3f), cornerRadius = CornerRadius(w * 0.2f, w * 0.2f))
             val eyeX = if (e.facingRight) x + w * 0.66f else x + w * 0.2f
             drawCircle(Color.White, radius = w * 0.1f, center = Offset(eyeX, ey + h * 0.4f))
             drawCircle(Color.Black, radius = w * 0.05f, center = Offset(eyeX, ey + h * 0.4f))
-            // Ogon poślizgu
+            // Slide tail
             drawLine(Color(0xFF0E7490), Offset(if (e.facingRight) x else x + w, ey + h * 0.7f), Offset(if (e.facingRight) x - w * 0.3f else x + w * 1.3f, ey + h * 0.85f), strokeWidth = 3f)
         }
         EnemyKind.SKYRAID -> {
-            // Latająca wyspa-głowa: wyspa z chmurzącą korpusem i oczami.
+            // Flying island-head: an island with a cloudy body and eyes.
             val flap = sin(time * 8f + e.id) * h * 0.1f
             drawRoundRect(color = Color(0xFF475569), topLeft = Offset(x, ey + h * 0.3f), size = Size(w, h * 0.55f), cornerRadius = CornerRadius(w * 0.25f, w * 0.25f))
             drawRoundRect(color = Color(0xFF94A3B8), topLeft = Offset(x + w * 0.1f, ey + h * 0.4f), size = Size(w * 0.8f, h * 0.25f), cornerRadius = CornerRadius(w * 0.15f, w * 0.15f))
-            // Małe chmury lódzi wciągające
+            // Small ice clouds that pull in
             drawOval(color = Color(0xFFF1F5F9), topLeft = Offset(x - w * 0.1f, ey + h * 0.75f + flap), size = Size(w * 0.4f, h * 0.18f))
             drawOval(color = Color(0xFFCBD5E1), topLeft = Offset(x + w * 0.7f, ey + h * 0.75f - flap), size = Size(w * 0.4f, h * 0.18f))
             val eyeX = if (e.facingRight) x + w * 0.66f else x + w * 0.2f
@@ -1187,7 +1187,7 @@ private fun DrawScope.drawEnemy(e: EnemyEntity, x: Float, y: Float, s: Float, ti
                 lineTo(x + w * 0.84f, ey + h * 0.14f)
             }
             drawPath(spike, spikeColor)
-            // Vulcano King: płomienne piórka na głowie
+            // Vulcano King: fiery plumes on the head
             if (e.kind == EnemyKind.VOLCANO_KING) {
                 val flame = Path().apply {
                     moveTo(x + w * 0.3f, ey + h * 0.12f)
@@ -1232,21 +1232,21 @@ private fun DrawScope.drawHero(p: PlayerEntity, x: Float, y: Float, s: Float, ti
         )
     }
 
-    // Super-skok: złota aura i efekt przyspieszenia w górę
+    // Super jump: golden aura and upward acceleration effect
     if (p.superJumpTimer > 0f) {
         drawOval(
             color = Color(0xFFA3E635).copy(alpha = 0.35f),
             topLeft = Offset(x - 4f, y - 4f),
             size = Size(w + 8f, h + 8f)
         )
-        // Kierujące strzałki w górę
+        // Directing arrows upward
         for (i in 0 until 3) {
             val ax = x + w * (0.2f + i * 0.3f)
             drawLine(Color(0xFFA3E635).copy(alpha = 0.7f), Offset(ax, y - 4f - i * 3f), Offset(ax, y - 10f - i * 3f), strokeWidth = 2f)
         }
     }
 
-    // Poślizg na lodzie: bieły „dym" pośladka za łyżkarzem
+    // Ice slide: white "smoke" of the tail behind the skater
     if (p.slideTimer > 0f || (p.wasOnIce && abs(p.vx) > 2f)) {
         for (i in 0 until 3) {
             val sx = x + w * (0.2f + i * 0.25f)
@@ -1274,7 +1274,7 @@ private fun DrawScope.drawHero(p: PlayerEntity, x: Float, y: Float, s: Float, ti
     val visorX = if (p.facingRight) x + w * 0.45f else x - w * 0.08f
     drawRoundRect(color = capBase, topLeft = Offset(visorX, y + h * 0.13f), size = Size(w * 0.63f, h * 0.09f), cornerRadius = CornerRadius(4f, 4f))
 
-    // Znacznik aktywnej broni nad głową
+    // Active-weapon marker above the head
     p.activeWeapon?.let { weapon -> drawWeaponTag(weapon, x + w * 0.5f, y, s, time) }
 
     // Rescue bubble overlay in Co-op

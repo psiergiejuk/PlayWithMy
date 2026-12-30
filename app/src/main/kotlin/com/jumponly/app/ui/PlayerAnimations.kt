@@ -11,17 +11,17 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Animacje ruchu bohatera (punkt #5: „ruch" i czytelność stanu).
+ * Hero movement animations (point #5: "motion" and state readability).
  *
- * Wszystko są to czyste funkcje/rozszerzenia `DrawScope`, żeby dało się je testować
- * i kompilować niezależnie od reszty ekranu gry.
+ * All of this is pure functions/`DrawScope` extensions, so they can be tested
+ * and compiled independently of the rest of the game screen.
  */
 
-/** 1.0 = brak zniekształcenia; < 1 = ściśnięcie (lądowanie), > 1 = rozciągnięcie (skok). */
+/** 1.0 = no distortion; < 1 = squash (landing), > 1 = stretch (jump). */
 fun squashFactor(p: PlayerEntity): Float {
     if (p.bubbled) return 1f
     if (p.onGround) return 1f
-    // kurz i „dobicie" po lądowaniu pochodzą z cząstek silnika (spawnParticles w JumpEngine)
+    // landing dust and "thump" come from engine particles (spawnParticles in JumpEngine)
     return when {
         p.vy < -12f -> 1.14f   // mocny skok w górę — wydłużenie
         p.vy < -4f -> 1.07f
@@ -30,16 +30,16 @@ fun squashFactor(p: PlayerEntity): Float {
     }
 }
 
-/** Szerokość skorygowana o zniekształcenie (objętość „mniej więcej" zachowana). */
+/** Width corrected by distortion (volume "roughly" preserved). */
 fun stretchWidth(p: PlayerEntity, baseWidthPx: Float): Float {
     val factor = squashFactor(p)
     return baseWidthPx * (1f / factor).coerceIn(0.88f, 1.18f)
 }
 
-/** Wysokość skorygowana o zniekształcenie. */
+/** Height corrected by distortion. */
 fun stretchHeight(p: PlayerEntity, baseHeightPx: Float): Float = baseHeightPx * squashFactor(p)
 
-/** Faza kroku 0..1 — do przesuwania nóg i rąk. */
+/** Walk phase 0..1 — for moving legs and arms. */
 fun walkPhase(p: PlayerEntity): Float {
     val speed = abs(p.vx)
     if (p.onGround && speed > 0.3f) {
@@ -49,7 +49,7 @@ fun walkPhase(p: PlayerEntity): Float {
     return 0f
 }
 
-/** Pochylenie sylwetki przy biegu (stopnie; dodatnie = w stronę ruchu). */
+/** Lean of the silhouette while running (degrees; positive = toward the direction of motion). */
 fun leanDegrees(p: PlayerEntity): Float {
     if (!p.onGround) return 0f
     val speed = abs(p.vx)
@@ -58,7 +58,7 @@ fun leanDegrees(p: PlayerEntity): Float {
     return if (p.facingRight) lean else -lean
 }
 
-/** Kurz przy lądowaniu — rysowany lokalnie, niezależnie od cząstek silnika. */
+/** Landing dust — drawn locally, independent of engine particles. */
 fun DrawScope.drawLandingPuff(cx: Float, feetY: Float, strength: Float, sizePx: Float) {
     if (strength <= 0f) return
     val alpha = (strength * 0.5f).coerceIn(0f, 0.5f)
@@ -81,7 +81,7 @@ fun DrawScope.drawLandingPuff(cx: Float, feetY: Float, strength: Float, sizePx: 
     )
 }
 
-/** Mały znacznik broni nad głową — gracz od razu widzi, czym strzela. */
+/** Small weapon marker above the head — the player immediately sees what they are shooting with. */
 fun DrawScope.drawWeaponTag(weapon: WeaponKind, cx: Float, topY: Float, sizePx: Float, time: Float) {
     val (color, label) = when (weapon) {
         WeaponKind.FIRE -> Color(0xFFF97316) to "F"
@@ -94,7 +94,7 @@ fun DrawScope.drawWeaponTag(weapon: WeaponKind, cx: Float, topY: Float, sizePx: 
     val radius = sizePx * 0.155f
     drawCircle(color = Color(0xFF0F172A).copy(alpha = 0.55f), radius = radius, center = Offset(cx, cy))
     drawCircle(color = color, radius = radius, center = Offset(cx, cy), style = Stroke(width = sizePx * 0.045f))
-    // prosty znacznik: krótki słupek pod literą
+    // simple marker: a short bar under the letter
     drawLine(
         color = color,
         start = Offset(cx, cy + radius),

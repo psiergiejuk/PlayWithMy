@@ -15,7 +15,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/** Informacja o dostępnej aktualizacji z GitHub Releases. */
+/** Information about an available update from GitHub Releases. */
 data class UpdateInfo(
     val tag: String,
     val version: String,
@@ -25,12 +25,12 @@ data class UpdateInfo(
 )
 
 /**
- * Aktualizacje „z GitHuba": sprawdzenie najnowszego wydania, pobranie APK i wywołanie
- * systemowego instalatora. Bez sklepu Play — APK jest podpisany tym samym kluczem, więc
+ * Updates "from GitHub": checking the latest release, downloading the APK and launching
+ * the system installer. Without the Play Store — the APK is signed with the same key, so
  * aktualizacja wchodzi „na wierzch" bez utraty danych.
  *
- * Android zawsze pokaże systemowe okno potwierdzenia instalacji — to jedyne możliwe
- * zachowanie bez uprawnień root/Device Owner.
+ * Android will always show the system install confirmation window — the only possible
+ * way to keep this without root/Device Owner permissions.
  */
 class AppUpdater(private val context: Context) {
 
@@ -40,13 +40,13 @@ class AppUpdater(private val context: Context) {
         private const val API_LATEST = "https://api.github.com/repos/$REPO/releases/latest"
         private const val PREFS = "playwithmy_update"
         private const val KEY_LAST_CHECK = "last_check_ms"
-        /** Nie pytamy GitHuba częściej niż raz na 6 godzin (limit API i po co męczyć sieć). */
+        /** We do not ask GitHub more often than once every 6 hours (API limit and no point in straining the network). */
         const val CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
 
         /** Katalog w cache, wystawiony przez FileProvider w file_paths.xml. */
         private const val UPDATE_DIR = "updates"
 
-        /** Hostów, z których dopiero pobieramy APK z GitHub Releases. */
+        /** Hosts from which we download the APK from GitHub Releases. */
         private val DOWNLOAD_HOSTS = setOf(
             "objects.githubusercontent.com",
             "github.com",
@@ -62,7 +62,7 @@ class AppUpdater(private val context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Ostatnie sprawdzenie (ms) — do ograniczenia częstotliwości. */
+    /** Last check (ms) — for limiting the frequency. */
     fun lastCheckMs(): Long = prefs.getLong(KEY_LAST_CHECK, 0L)
 
     fun markCheckedNow() {
@@ -74,7 +74,7 @@ class AppUpdater(private val context: Context) {
 
     /**
      * Pyta GitHub o najnowsze wydanie. Zwraca null, gdy nie ma nowszej wersji
-     * (albo gdy GitHub nie odpowiedział — brak internetu nie może wywalić aplikacji).
+     * (or when GitHub did not respond — lack of internet cannot crash the app).
      */
     suspend fun checkForUpdate(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
         runCatching {
@@ -121,12 +121,12 @@ class AppUpdater(private val context: Context) {
         }.onFailure { Log.w(TAG, "check failed: ${it.message}") }.getOrNull()
     }
 
-    /** Pobiera APK do cache i zwraca plik (albo null przy błędzie). Postęp: 0..100. */
+    /** Downloads the APK to cache and returns the file (or null on error). Progress: 0..100. */
     suspend fun download(info: UpdateInfo, onProgress: (Int) -> Unit = {}): File? =
         withContext(Dispatchers.IO) {
             runCatching {
-                // Bezpieczeństwo: pobieramy APK tylko z dozwolonych GitHub hostów,
-                // żeby przekierowanie (redirect) nie mogło wysłać APK na złośliwy serwer.
+                // Security: we download the APK only from allowed GitHub hosts,
+                // so a redirect cannot send the APK to a malicious server.
                 val uri = Uri.parse(info.apkUrl)
                 if (DOWNLOAD_HOSTS.none { it.equals(uri.host, ignoreCase = true) }) {
                     Log.w(TAG, "APK download URL has unexpected host: ${uri.host}")
@@ -134,7 +134,7 @@ class AppUpdater(private val context: Context) {
                 }
 
                 val dir = File(context.cacheDir, UPDATE_DIR).apply { mkdirs() }
-                // czyścimy stare pliki, żeby cache nie puchł
+                // we clear old files so the cache does not bloat
                 dir.listFiles()?.forEach { runCatching { it.delete() } }
                 val target = File(dir, "PlayWithMy-${info.version}.apk")
 
@@ -171,7 +171,7 @@ class AppUpdater(private val context: Context) {
                     }
                 }
                 if (target.length() < 1024 * 1024) {
-                    // mniej niż 1 MB to na pewno nie APK — nie każmy użytkownikowi tego instalować
+                    // less than 1 MB is definitely not an APK — do not make the user install it
                     Log.w(TAG, "downloaded file suspiciously small: ${target.length()}")
                     null
                 } else {
@@ -181,7 +181,7 @@ class AppUpdater(private val context: Context) {
             }.onFailure { Log.w(TAG, "download failed: ${it.message}") }.getOrNull()
         }
 
-    /** Czy system pozwoli nam w ogóle uruchomić instalator (Android 8+). */
+    /** Whether the system will let us launch the installer at all (Android 8+). */
     fun canInstallPackages(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.packageManager.canRequestPackageInstalls()
