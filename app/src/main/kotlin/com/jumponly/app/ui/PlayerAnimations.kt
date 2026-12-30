@@ -64,20 +64,29 @@ fun DrawScope.drawLandingPuff(cx: Float, feetY: Float, strength: Float, sizePx: 
     val alpha = (strength * 0.5f).coerceIn(0f, 0.5f)
     val spread = sizePx * (0.5f + strength)
     val color = Color(0xFFE2E8F0).copy(alpha = alpha)
+    // Main puff
     drawOval(
         color = color,
         topLeft = Offset(cx - spread * 0.5f, feetY - sizePx * 0.09f),
         size = Size(spread, sizePx * 0.18f)
     )
+    // Left puff
     drawOval(
         color = color.copy(alpha = alpha * 0.7f),
         topLeft = Offset(cx - spread * 0.8f, feetY - sizePx * 0.13f),
         size = Size(spread * 0.5f, sizePx * 0.12f)
     )
+    // Right puff
     drawOval(
         color = color.copy(alpha = alpha * 0.7f),
         topLeft = Offset(cx + spread * 0.3f, feetY - sizePx * 0.13f),
         size = Size(spread * 0.5f, sizePx * 0.12f)
+    )
+    // Outer wisps
+    drawOval(
+        color = color.copy(alpha = alpha * 0.35f),
+        topLeft = Offset(cx - spread * 0.9f, feetY - sizePx * 0.05f),
+        size = Size(spread * 0.8f, sizePx * 0.10f)
     )
 }
 
@@ -92,9 +101,15 @@ fun DrawScope.drawWeaponTag(weapon: WeaponKind, cx: Float, topY: Float, sizePx: 
     val bob = sin(time * 4f) * sizePx * 0.04f
     val cy = topY - sizePx * 0.34f + bob
     val radius = sizePx * 0.155f
+    // Glow
+    glowDisc(Offset(cx, cy), radius * 1.3f, color, 0.25f)
+    // Dark backing
     drawCircle(color = Color(0xFF0F172A).copy(alpha = 0.55f), radius = radius, center = Offset(cx, cy))
-    drawCircle(color = color, radius = radius, center = Offset(cx, cy), style = Stroke(width = sizePx * 0.045f))
-    // simple marker: a short bar under the letter
+    // Outlined ring
+    drawCircle(color = color, radius = radius, center = Offset(cx, cy), style = Stroke(width = sizePx * 0.045f, color = OUTLINE))
+    // Specular
+    highlightDot(cx - radius * 0.3f, cy - radius * 0.3f, radius * 0.2f, radius * 0.15f, 0.5f)
+    // Simple marker: a short bar under the letter
     drawLine(
         color = color,
         start = Offset(cx, cy + radius),
