@@ -100,6 +100,7 @@ fun OnlineFamilyScreen(
     val peerName by viewModel.peerName.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val acceptingInviteId by viewModel.acceptingInviteId.collectAsStateWithLifecycle()
     val p2pState by viewModel.p2pManager.connectionState.collectAsStateWithLifecycle()
     val micEnabled by viewModel.p2pManager.micEnabled.collectAsStateWithLifecycle()
     val cameraEnabled by viewModel.p2pManager.cameraEnabled.collectAsStateWithLifecycle()
@@ -328,6 +329,7 @@ fun OnlineFamilyScreen(
                             outgoingInvite = outgoingInvite,
                             peerName = peerName,
                             isBusy = isBusy,
+                            acceptingInviteId = acceptingInviteId,
                             activeBgSyncEnabled = activeBgSyncEnabled,
                             onPickMyAvatar = { avatarPicker.launch("image/*") },
                             onToggleActiveBgSync = { viewModel.setActiveBgSyncEnabled(it) },
@@ -464,6 +466,7 @@ private fun ApprovedFriendsSection(
     outgoingInvite: InviteDto?,
     peerName: String,
     isBusy: Boolean,
+    acceptingInviteId: String?,
     activeBgSyncEnabled: Boolean,
     onPickMyAvatar: () -> Unit,
     onToggleActiveBgSync: (Boolean) -> Unit,
@@ -549,18 +552,29 @@ private fun ApprovedFriendsSection(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
+                val isAcceptingThis = acceptingInviteId == invite.inviteId
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { onAcceptInvite(invite) },
+                        enabled = acceptingInviteId == null,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isPl) "Odbierz" else "Accept")
+                        if (isAcceptingThis) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Default.Check, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isPl) "Odbierz" else "Accept")
+                        }
                     }
                     OutlinedButton(
                         onClick = { onDeclineInvite(invite) },
+                        enabled = !isAcceptingThis,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {

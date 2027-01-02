@@ -802,6 +802,49 @@ def test_chat_seq_watermark_prevents_ghost_flags_and_partial_ack_loss(client: Te
     assert client.get("/api/chat/pending", headers=auth_header(u1["auth_token"])).json() == []
 
 
+def test_get_invite_status_polling_fallback_and_access_control(client: TestClient):
+    u1 = _create_approved_user(client, "HostPoll")
+    u2 = _create_approved_user(client, "GuestPoll")
+    u3 = _create_approved_user(client, "StrangerPoll")
+    client.post("/api/friends", headers=auth_header(u1["auth_token"]), json={"friend_id": u2["user_id"]})
+
+    inv = client.post(
+        "/api/invites",
+        headers=auth_header(u1["auth_token"]),
+        json={"to_user_id": u2["user_id"]},
+    ).json()
+    inv_id = inv["invite_id"]
+
+    # Sender and recipient can poll PENDING status; outsider gets 404
+    r_sender = client.get(f"/api/invites/{inv_id}", headers=auth_header(u1["auth_token"]))
+    assert r_sender.status_code == 200
+    assert r_sender.json()["status"] == "PENDING"
+
+    r_guest = client.get(f"/api/invites/{inv_id}", headers=auth_header(u2["auth_token"]))
+    assert r_guest.status_code == 200
+    assert r_guest.json()["status"] == "PENDING"
+
+    assert client.get(f"/api/invites/{inv_id}", headers=auth_header(u3["auth_token"])).status_code == 404
+    assert client.get("/api/invites/does-not-exist", headers=auth_header(u1["auth_token"])).status_code == 404
+
+    # After recipient accepts, sender polling sees ACCEPTED even without /ws/user
+    assert client.post(f"/api/invites/{inv_id}/accept", headers=auth_header(u2["auth_token"])).status_code == 200
+    r_accepted = client.get(f"/api/invites/{inv_id}", headers=auth_header(u1["auth_token"]))
+    assert r_accepted.status_code == 200
+    assert r_accepted.json()["status"] == "ACCEPTED"
+
+    # Declined invite reports DECLINED
+    inv2 = client.post(
+        "/api/invites",
+        headers=auth_header(u1["auth_token"]),
+        json={"to_user_id": u2["user_id"]},
+    ).json()
+    assert client.post(f"/api/invites/{inv2['invite_id']}/decline", headers=auth_header(u2["auth_token"])).status_code == 200
+    r_declined = client.get(f"/api/invites/{inv2['invite_id']}", headers=auth_header(u1["auth_token"]))
+    assert r_declined.status_code == 200
+    assert r_declined.json()["status"] == "DECLINED"
+
+
 def test_server_hardening_cleanup_validation_and_ws_disconnect(client: TestClient, tmp_path):
     import asyncio
     from sqlalchemy import inspect, text

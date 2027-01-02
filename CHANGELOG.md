@@ -1,5 +1,12 @@
 # Changelog — PlayWithMy
 
+## v2.0.4 (2027-01-02)
+- **Naprawa połączeń P2P między 2 graczami:**
+  - Przycisk **Odbierz** nie jest już cicho blokowany przez odświeżanie w tle (`refreshAll`) i pokazuje stan ładowania.
+  - Dodano automatyczny fallback WebSocket (nagłówek `Authorization` → `?token=` przy HTTP 403 od reverse proxy) oraz pilnowanie świeżości `/ws/user` przed wysłaniem zaproszenia.
+  - Dodano odpytywanie statusu wysłanego zaproszenia (`GET /api/invites/{invite_id}` co 2 s) jako zabezpieczenie, gdyby zdarzenie `invite_accepted` po WebSockecie zostało utracone.
+  - Usunięto wyścig zamykanych sesji WebRTC (`sessionCounter`), dodano obsługę kanału już w stanie `OPEN`, domknięcie `gameChannel` przy rozłączaniu oraz czytelny komunikat błędu przy nieudanym zestawieniu P2P.
+
 ## v2.0.1 (2026-12-26)
 - **Czytelność okna aktualizacji:** `UpdateDialog` korzysta teraz z aktywnego motywu aplikacji (`PlayWithMyTheme`) oraz kolorów `MaterialTheme.colorScheme.onSurfaceVariant` zamiast na sztywno jasnoszarego tekstu, dzięki czemu jest wyraźny również w jasnym i sepiowym motywie.
 

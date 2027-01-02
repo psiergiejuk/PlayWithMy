@@ -30,6 +30,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 enum class OnlinePlayMode {
     VS_FRIEND,
@@ -111,6 +112,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val _acceptingInviteId = MutableStateFlow<String?>(null)
+    val acceptingInviteId: StateFlow<String?> = _acceptingInviteId.asStateFlow()
+
     private val _p2pMessages = MutableSharedFlow<JSONObject>(extraBufferCapacity = 128)
     val p2pMessages: SharedFlow<JSONObject> = _p2pMessages.asSharedFlow()
 
@@ -138,6 +142,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private var userSocket: WebSocket? = null
+    private val userSocketGen = AtomicLong(0L)
+    @Volatile
+    private var userSocketOpen: Boolean = false
+    @Volatile
+    private var userSocketCreatedAtMs: Long = 0L
+    @Volatile
+    private var lastUserSocketActivityMs: Long = 0L
+    @Volatile
+    private var activeSessionInviteId: String? = null
     private var userSocketKeepAliveJob: Job? = null
     private var userSocketReconnectJob: Job? = null
     private var userSocketReconnectAttempt: Int = 0
@@ -149,6 +162,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var hasCompletedInitialForeground = false
 
     init {
+        p2pManager.apiProvider = { api }
         BackgroundSyncCoordinator.setViewModelActive(application.applicationContext, true)
         InviteNotificationHelper.ensureChannel(application.applicationContext)
         registerNetworkCallback()
@@ -159,11 +173,29 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             p2pManager.connectionState.collect { st ->
-                if ((st == P2pConnectionState.DISCONNECTED || st == P2pConnectionState.FAILED) &&
-                    _activeOnlineGame.value != null
-                ) {
-                    _activeOnlineGame.value = null
-                    _statusMessage.value = "Utracono połączenie P2P / P2P connection lost"
+                when (st) {
+                    P2pConnectionState.FAILED -> {
+                        activeSessionInviteId = null
+                        val wasInGame = _activeOnlineGame.value != null
+                        _activeOnlineGame.value = null
+                        val detail = p2pManager.lastError.value
+                        _statusMessage.value = when {
+                            !detail.isNullOrBlank() -> detail
+                            wasInGame -> "Utracono połączenie P2P / P2P connection lost"
+                            else -> "Nie udało się zestawić połączenia P2P / Failed to establish P2P connection"
+                        }
+                    }
+                    P2pConnectionState.DISCONNECTED -> {
+                        activeSessionInviteId = null
+                        if (_activeOnlineGame.value != null) {
+                            _activeOnlineGame.value = null
+                            _statusMessage.value = "Utracono połączenie P2P / P2P connection lost"
+                        }
+                    }
+                    P2pConnectionState.IDLE -> {
+                        activeSessionInviteId = null
+                    }
+                    else -> Unit
                 }
             }
         }
@@ -240,7 +272,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 .onSuccess { fresh ->
                     repository.saveProfile(fresh)
                     if (fresh.isApproved) {
-                        openUserSocketIfNeeded(fresh.authToken)
+                        ensureHealthyUserSocket(fresh.authToken)
                         syncAvatarIfNeeded(fresh.authToken, fresh.userId, fresh.avatarVersion)
                         val pendingOutgoingByPeer = withContext(Dispatchers.IO) {
                             localDb.getPeersWithPendingOutgoing()
@@ -336,6 +368,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _isBusy.value = true
             _statusMessage.value = null
+            ensureHealthyUserSocket(token)
             runCatching { api.sendInvite(token, friend.userId) }
                 .onSuccess { invite ->
                     _outgoingInvite.value = invite
@@ -351,29 +384,37 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun acceptInvite(invite: InviteDto) {
-        val token = profile.value.authToken
-        if (token.isBlank() || _isBusy.value || p2pManager.connectionState.value == P2pConnectionState.CONNECTING) return
+        if (_acceptingInviteId.value != null || p2pManager.connectionState.value == P2pConnectionState.CONNECTING) return
+        _acceptingInviteId.value = invite.inviteId
         InviteNotificationHelper.cancelInviteNotification(getApplication(), invite.inviteId)
         viewModelScope.launch {
-            _isBusy.value = true
-            _statusMessage.value = null
-            runCatching { api.acceptInvite(token, invite.inviteId) }
-                .onSuccess {
-                    _incomingInvites.value = _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
-                    _peerUserId.value = invite.fromUserId
-                    _peerName.value = invite.fromDisplayName.ifBlank { invite.fromUserId }
-                    _isHost.value = false
-                    p2pManager.startSession(
-                        authToken = token,
-                        inviteId = invite.inviteId,
-                        asHost = false
-                    )
+            try {
+                val token = profile.value.authToken.ifBlank { repository.getProfileOnce().authToken }
+                if (token.isBlank()) {
+                    _statusMessage.value = "Brak autoryzacji — spróbuj ponownie / Missing auth token"
+                    return@launch
                 }
-                .onFailure { err ->
-                    _statusMessage.value = err.message ?: "Invite expired or unavailable"
-                    _incomingInvites.value = _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
-                }
-            _isBusy.value = false
+                _statusMessage.value = null
+                runCatching { api.acceptInvite(token, invite.inviteId) }
+                    .onSuccess {
+                        _incomingInvites.value = _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
+                        _peerUserId.value = invite.fromUserId
+                        _peerName.value = invite.fromDisplayName.ifBlank { invite.fromUserId }
+                        _isHost.value = false
+                        activeSessionInviteId = invite.inviteId
+                        p2pManager.startSession(
+                            authToken = token,
+                            inviteId = invite.inviteId,
+                            asHost = false
+                        )
+                    }
+                    .onFailure { err ->
+                        _statusMessage.value = err.message ?: "Invite expired or unavailable"
+                        _incomingInvites.value = _incomingInvites.value.filterNot { it.inviteId == invite.inviteId }
+                    }
+            } finally {
+                _acceptingInviteId.value = null
+            }
         }
     }
 
@@ -421,6 +462,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun disconnectP2p() {
         runCatching { p2pManager.sendJson(JSONObject().put("type", "bye")) }
         countdownJob?.cancel()
+        activeSessionInviteId = null
         _outgoingInvite.value = null
         _activeOnlineGame.value = null
         _peerName.value = ""
@@ -431,30 +473,84 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         _statusMessage.value = null
     }
 
-    private fun openUserSocketIfNeeded(token: String) {
-        if (userSocket != null) return
+    private fun ensureHealthyUserSocket(token: String) {
+        val currentWs = userSocket
+        if (currentWs == null) {
+            openUserSocketIfNeeded(token, forceReconnect = false)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val ageMs = now - userSocketCreatedAtMs
+        if (ageMs < 5_000L) return
+        val staleMs = now - lastUserSocketActivityMs
+        if (!userSocketOpen || staleMs > 30_000L) {
+            openUserSocketIfNeeded(token, forceReconnect = true)
+        }
+    }
+
+    private fun openUserSocketIfNeeded(token: String, forceReconnect: Boolean = false) {
+        if (!forceReconnect && userSocket != null) return
+        val gen = userSocketGen.incrementAndGet()
+        if (forceReconnect) {
+            userSocketKeepAliveJob?.cancel()
+            val old = userSocket
+            userSocket = null
+            userSocketOpen = false
+            runCatching { old?.close(1000, "reconnect") }
+        }
         userSocketReconnectJob?.cancel()
-        userSocket = api.connectUserSocket(
+        val now = System.currentTimeMillis()
+        userSocketCreatedAtMs = now
+        lastUserSocketActivityMs = now
+        val ws = api.connectUserSocket(
             token = token,
+            onOpen = {
+                if (userSocketGen.get() == gen) {
+                    userSocketOpen = true
+                    lastUserSocketActivityMs = System.currentTimeMillis()
+                    userSocketReconnectAttempt = 0
+                }
+            },
+            onPong = {
+                if (userSocketGen.get() == gen) {
+                    userSocketOpen = true
+                    lastUserSocketActivityMs = System.currentTimeMillis()
+                }
+            },
             onEvent = { event ->
-                userSocketReconnectAttempt = 0
+                if (userSocketGen.get() == gen) {
+                    userSocketOpen = true
+                    lastUserSocketActivityMs = System.currentTimeMillis()
+                    userSocketReconnectAttempt = 0
+                }
                 handleUserSocketEvent(event, token)
             },
             onClosed = {
-                userSocket = null
-                userSocketKeepAliveJob?.cancel()
-                scheduleUserSocketReconnect()
+                if (userSocketGen.get() == gen) {
+                    userSocket = null
+                    userSocketOpen = false
+                    userSocketKeepAliveJob?.cancel()
+                    scheduleUserSocketReconnect()
+                }
             }
         )
+        if (userSocketGen.get() != gen) {
+            runCatching { ws.close(1000, "superseded") }
+            return
+        }
+        userSocket = ws
         userSocketKeepAliveJob?.cancel()
         userSocketKeepAliveJob = viewModelScope.launch(Dispatchers.IO) {
-            while (true) {
+            while (userSocketGen.get() == gen) {
                 delay(25_000L)
-                val ws = userSocket ?: break
+                if (userSocketGen.get() != gen) break
                 val sent = runCatching { ws.send("ping") }.getOrDefault(false)
                 if (!sent) {
-                    userSocket = null
-                    scheduleUserSocketReconnect()
+                    if (userSocketGen.get() == gen) {
+                        userSocket = null
+                        userSocketOpen = false
+                        scheduleUserSocketReconnect()
+                    }
                     break
                 }
             }
@@ -496,16 +592,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 val inviteId = event.optString("invite_id")
                 val byUserId = event.optString("by_user_id")
                 val byName = event.optString("by_display_name")
-                countdownJob?.cancel()
-                _outgoingInvite.value = null
-                if (byUserId.isNotBlank()) _peerUserId.value = byUserId
-                if (byName.isNotBlank()) _peerName.value = byName
-                _isHost.value = true
-                p2pManager.startSession(
-                    authToken = token,
-                    inviteId = inviteId,
-                    asHost = true
-                )
+                viewModelScope.launch {
+                    startHostSessionForAcceptedInvite(
+                        token = token,
+                        inviteId = inviteId,
+                        byUserId = byUserId,
+                        byName = byName
+                    )
+                }
             }
             "invite_declined" -> {
                 countdownJob?.cancel()
@@ -624,14 +718,71 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun startHostSessionForAcceptedInvite(
+        token: String,
+        inviteId: String,
+        byUserId: String = "",
+        byName: String = ""
+    ) {
+        if (inviteId.isBlank() || activeSessionInviteId == inviteId) return
+        activeSessionInviteId = inviteId
+        countdownJob?.cancel()
+        _outgoingInvite.value = null
+        if (byUserId.isNotBlank()) _peerUserId.value = byUserId
+        if (byName.isNotBlank()) _peerName.value = byName
+        _isHost.value = true
+        p2pManager.startSession(
+            authToken = token,
+            inviteId = inviteId,
+            asHost = true
+        )
+    }
+
     private fun startOutgoingCountdown(invite: InviteDto) {
         countdownJob?.cancel()
         countdownJob = viewModelScope.launch {
             var remaining = invite.remainingSeconds
+            var elapsed = 0
+            var pollSupported = true
             while (remaining > 0 && _outgoingInvite.value?.inviteId == invite.inviteId) {
                 delay(1_000L)
+                if (_outgoingInvite.value?.inviteId != invite.inviteId) return@launch
                 remaining--
+                elapsed++
                 _outgoingInvite.value = _outgoingInvite.value?.copy(remainingSeconds = remaining)
+
+                // Fallback poll every 2s in case the /ws/user invite_accepted push was missed
+                if (pollSupported && elapsed % 2 == 0) {
+                    val token = profile.value.authToken.ifBlank { repository.getProfileOnce().authToken }
+                    if (token.isNotBlank()) {
+                        val pollResult = runCatching { api.getInviteStatus(token, invite.inviteId) }
+                        val err = pollResult.exceptionOrNull()
+                        if (err is ApiException && (err.code == 404 || err.code == 405)) {
+                            pollSupported = false
+                        } else {
+                            val fresh = pollResult.getOrNull()
+                            when (fresh?.status) {
+                                "ACCEPTED" -> {
+                                    startHostSessionForAcceptedInvite(
+                                        token = token,
+                                        inviteId = invite.inviteId
+                                    )
+                                    return@launch
+                                }
+                                "DECLINED" -> {
+                                    _outgoingInvite.value = null
+                                    _statusMessage.value = "Zaproszenie zostało odrzucone / Invite declined"
+                                    return@launch
+                                }
+                                "EXPIRED" -> {
+                                    _outgoingInvite.value = null
+                                    _statusMessage.value = "Zaproszenie wygasło (2 min) / Invite expired"
+                                    return@launch
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (_outgoingInvite.value?.inviteId == invite.inviteId) {
                 _outgoingInvite.value = null
@@ -1083,10 +1234,12 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun closeUserSocketOnly() {
+        userSocketGen.incrementAndGet()
         userSocketKeepAliveJob?.cancel()
         userSocketReconnectJob?.cancel()
         userSocket?.close(1000, "closed")
         userSocket = null
+        userSocketOpen = false
     }
 
     private fun registerNetworkCallback() {
@@ -1097,9 +1250,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 val current = profile.value
                 if (current.isRegistered && current.isApproved) {
                     userSocketReconnectAttempt = 0
-                    if (userSocket == null) {
-                        openUserSocketIfNeeded(current.authToken)
-                    }
+                    ensureHealthyUserSocket(current.authToken)
                     refreshAll()
                 }
             }
@@ -1135,6 +1286,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        userSocketGen.incrementAndGet()
         countdownJob?.cancel()
         incomingExpiryJob?.cancel()
         userSocketKeepAliveJob?.cancel()

@@ -9,9 +9,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class FriendDto(
     val userId: String,
@@ -271,6 +274,15 @@ class PlayWithMyApi(
         List(arr.length()) { i -> parseInvite(arr.getJSONObject(i)) }
     }
 
+    suspend fun getInviteStatus(token: String, inviteId: String): InviteDto = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("$baseUrl/api/invites/$inviteId")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        parseInvite(executeJsonObject(req))
+    }
+
     suspend fun acceptInvite(token: String, inviteId: String): InviteDto = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url("$baseUrl/api/invites/$inviteId/accept")
@@ -292,29 +304,36 @@ class PlayWithMyApi(
     fun connectUserSocket(
         token: String,
         onEvent: (JSONObject) -> Unit,
-        onClosed: () -> Unit = {}
-    ): WebSocket {
-        val req = Request.Builder()
-            .url("$wsBaseUrl/ws/user")
-            .header("Authorization", "Bearer $token")
-            .build()
-        return client.newWebSocket(
-            req,
-            object : WebSocketListener() {
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (text == "pong") return
-                    runCatching { JSONObject(text) }.getOrNull()?.let(onEvent)
-                }
+        onClosed: () -> Unit = {},
+        onOpen: () -> Unit = {},
+        onPong: () -> Unit = {}
+    ): WebSocket = connectWebSocketWithFallback(
+        baseUrlNoQuery = "$wsBaseUrl/ws/user",
+        token = token
+    ) {
+        object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onOpen()
+            }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    onClosed()
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text == "pong") {
+                    onPong()
+                    return
                 }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    onClosed()
+                runCatching { JSONObject(text) }.getOrNull()?.let { event ->
+                    runCatching { onEvent(event) }
                 }
             }
-        )
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onClosed()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onClosed()
+            }
+        }
     }
 
     fun connectSignalSocket(
@@ -322,48 +341,157 @@ class PlayWithMyApi(
         inviteId: String,
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
-        onClosed: () -> Unit = {}
-    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/signal/$inviteId", token, onSignal, onOpen, onClosed)
+        onClosed: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ): WebSocket = connectRawSignalSocket(
+        url = "$wsBaseUrl/ws/signal/$inviteId",
+        token = token,
+        onSignal = onSignal,
+        onOpen = onOpen,
+        onClosed = onClosed,
+        onError = onError
+    )
 
     fun connectChatSignalSocket(
         token: String,
         roomId: String,
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
-        onClosed: () -> Unit = {}
-    ): WebSocket = connectRawSignalSocket("$wsBaseUrl/ws/chat-signal/$roomId", token, onSignal, onOpen, onClosed)
+        onClosed: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ): WebSocket = connectRawSignalSocket(
+        url = "$wsBaseUrl/ws/chat-signal/$roomId",
+        token = token,
+        onSignal = onSignal,
+        onOpen = onOpen,
+        onClosed = onClosed,
+        onError = onError
+    )
 
     private fun connectRawSignalSocket(
         url: String,
         token: String,
         onSignal: (JSONObject) -> Unit,
         onOpen: () -> Unit = {},
-        onClosed: () -> Unit = {}
-    ): WebSocket {
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .build()
-        return client.newWebSocket(
-            req,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    onOpen()
-                }
+        onClosed: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ): WebSocket = connectWebSocketWithFallback(
+        baseUrlNoQuery = url,
+        token = token
+    ) {
+        object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onOpen()
+            }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    runCatching { JSONObject(text) }.getOrNull()?.let(onSignal)
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    onClosed()
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    onClosed()
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching { JSONObject(text) }.getOrNull()?.let { msg ->
+                    runCatching { onSignal(msg) }
                 }
             }
-        )
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (code != 1000) {
+                    onError("WS $code${if (reason.isNotBlank()) ": $reason" else ""}")
+                }
+                onClosed()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val codePart = response?.code?.let { "HTTP $it " }.orEmpty()
+                onError("${codePart}${t.message ?: t.javaClass.simpleName}".trim())
+                onClosed()
+            }
+        }
+    }
+
+    /**
+     * Connects a WebSocket with Authorization header first (keeping tokens out of URLs),
+     * and falls back once to ?token= if a reverse proxy strips Authorization on Upgrade (HTTP 403).
+     */
+    private fun connectWebSocketWithFallback(
+        baseUrlNoQuery: String,
+        token: String,
+        listenerFactory: () -> WebSocketListener
+    ): WebSocket {
+        val activeRef = AtomicReference<WebSocket>()
+        val closedByCaller = AtomicBoolean(false)
+        val opened = AtomicBoolean(false)
+        val retried = AtomicBoolean(false)
+        val delegate = listenerFactory()
+
+        fun openSocket(includeQueryToken: Boolean): WebSocket {
+            val url = if (includeQueryToken) "$baseUrlNoQuery?token=$token" else baseUrlNoQuery
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .build()
+            return client.newWebSocket(
+                req,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        opened.set(true)
+                        delegate.onOpen(webSocket, response)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        delegate.onMessage(webSocket, text)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        delegate.onMessage(webSocket, bytes)
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        delegate.onClosing(webSocket, code, reason)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        val cur = activeRef.get()
+                        if (cur == null || cur === webSocket) {
+                            delegate.onClosed(webSocket, code, reason)
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (!opened.get() &&
+                            !closedByCaller.get() &&
+                            response?.code == 403 &&
+                            retried.compareAndSet(false, true)
+                        ) {
+                            val fallbackWs = openSocket(includeQueryToken = true)
+                            activeRef.set(fallbackWs)
+                            if (closedByCaller.get()) {
+                                fallbackWs.close(1000, "closed")
+                            }
+                            return
+                        }
+                        val cur = activeRef.get()
+                        if (cur == null || cur === webSocket) {
+                            delegate.onFailure(webSocket, t, response)
+                        }
+                    }
+                }
+            )
+        }
+
+        val initial = openSocket(includeQueryToken = false)
+        activeRef.set(initial)
+
+        return object : WebSocket {
+            override fun request(): Request = activeRef.get().request()
+            override fun queueSize(): Long = activeRef.get().queueSize()
+            override fun send(text: String): Boolean = activeRef.get().send(text)
+            override fun send(bytes: ByteString): Boolean = activeRef.get().send(bytes)
+            override fun close(code: Int, reason: String?): Boolean {
+                closedByCaller.set(true)
+                return activeRef.get().close(code, reason)
+            }
+            override fun cancel() {
+                closedByCaller.set(true)
+                activeRef.get().cancel()
+            }
+        }
     }
 
     private fun parseInvite(obj: JSONObject) = InviteDto(

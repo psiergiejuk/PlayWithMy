@@ -39,6 +39,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 
 enum class P2pConnectionState {
     IDLE,
@@ -53,10 +54,15 @@ class WebRtcP2pManager(
     private val api: PlayWithMyApi,
     private val onDataMessage: (JSONObject) -> Unit
 ) {
+    internal var apiProvider: () -> PlayWithMyApi = { api }
+
     val eglBase: EglBase = EglBase.create()
 
     private val _connectionState = MutableStateFlow(P2pConnectionState.IDLE)
     val connectionState: StateFlow<P2pConnectionState> = _connectionState.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private val _remoteVideoTrack = MutableStateFlow<VideoTrack?>(null)
     val remoteVideoTrack: StateFlow<VideoTrack?> = _remoteVideoTrack.asStateFlow()
@@ -75,6 +81,7 @@ class WebRtcP2pManager(
 
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
     private val iceLock = Any()
+    private val sessionCounter = AtomicLong(0L)
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectTimeoutJob: Job? = null
 
@@ -114,138 +121,205 @@ class WebRtcP2pManager(
         return created
     }
 
+    @Synchronized
     fun startSession(
         authToken: String,
         inviteId: String,
         asHost: Boolean
     ) {
         disconnect()
+        val gen = sessionCounter.incrementAndGet()
         isHost = asHost
+        _lastError.value = null
         _connectionState.value = P2pConnectionState.CONNECTING
         connectTimeoutJob = managerScope.launch {
             delay(CONNECT_TIMEOUT_MS)
-            if (_connectionState.value == P2pConnectionState.CONNECTING) {
+            if (sessionCounter.get() == gen && _connectionState.value == P2pConnectionState.CONNECTING) {
                 Log.w(TAG, "P2P connection timed out after ${CONNECT_TIMEOUT_MS}ms")
+                _lastError.value = "Przekroczono czas oczekiwania na połączenie P2P / P2P connection timed out"
                 _connectionState.value = P2pConnectionState.FAILED
                 signalSocket?.close(1000, "Connect timeout")
                 signalSocket = null
             }
         }
 
-        val pcFactory = ensureFactory()
+        val pcFactory = runCatching { ensureFactory() }.getOrElse { err ->
+            Log.e(TAG, "WebRTC init failed: ${err.message}", err)
+            if (sessionCounter.get() == gen) {
+                connectTimeoutJob?.cancel()
+                _lastError.value = "WebRTC init failed: ${err.message ?: err.javaClass.simpleName}"
+                _connectionState.value = P2pConnectionState.FAILED
+            }
+            return
+        }
+
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
         )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
 
-        val pc = pcFactory.createPeerConnection(
-            rtcConfig,
-            object : PeerConnection.Observer {
-                override fun onIceCandidate(candidate: IceCandidate) {
-                    val msg = JSONObject()
-                        .put("type", "ice")
-                        .put("sdpMid", candidate.sdpMid)
-                        .put("sdpMLineIndex", candidate.sdpMLineIndex)
-                        .put("candidate", candidate.sdp)
-                    sendSignalOrP2p(msg)
-                }
-
-                override fun onDataChannel(dc: DataChannel) {
-                    if (dc.label() == GAME_CHANNEL_LABEL) attachGameChannel(dc) else attachDataChannel(dc)
-                }
-
-                override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
-                    val track = transceiver?.receiver?.track()
-                    if (track is VideoTrack) {
-                        _remoteVideoTrack.value = track
-                        _remoteCameraEnabled.value = true
+        val pc = runCatching {
+            pcFactory.createPeerConnection(
+                rtcConfig,
+                object : PeerConnection.Observer {
+                    override fun onIceCandidate(candidate: IceCandidate) {
+                        if (sessionCounter.get() != gen) return
+                        val msg = JSONObject()
+                            .put("type", "ice")
+                            .put("sdpMid", candidate.sdpMid)
+                            .put("sdpMLineIndex", candidate.sdpMLineIndex)
+                            .put("candidate", candidate.sdp)
+                        sendSignalOrP2p(msg)
                     }
-                }
 
-                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
-                    val track = receiver?.track()
-                    if (track is VideoTrack) {
-                        _remoteVideoTrack.value = track
-                        _remoteCameraEnabled.value = true
+                    override fun onDataChannel(dc: DataChannel) {
+                        if (sessionCounter.get() != gen) return
+                        if (dc.label() == GAME_CHANNEL_LABEL) attachGameChannel(dc, gen) else attachDataChannel(dc, gen)
                     }
-                }
 
-                override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
-                    when (newState) {
-                        PeerConnection.PeerConnectionState.CONNECTED -> {
-                            _connectionState.value = P2pConnectionState.CONNECTED
-                            // P2P established: close signaling WebSocket to alwaysdata.net!
-                            signalSocket?.close(1000, "P2P connected")
+                    override fun onTrack(transceiver: org.webrtc.RtpTransceiver?) {
+                        if (sessionCounter.get() != gen) return
+                        val track = transceiver?.receiver?.track()
+                        if (track is VideoTrack) {
+                            _remoteVideoTrack.value = track
+                            _remoteCameraEnabled.value = true
+                        }
+                    }
+
+                    override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
+                        if (sessionCounter.get() != gen) return
+                        val track = receiver?.track()
+                        if (track is VideoTrack) {
+                            _remoteVideoTrack.value = track
+                            _remoteCameraEnabled.value = true
+                        }
+                    }
+
+                    override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+                        if (sessionCounter.get() != gen) return
+                        when (newState) {
+                            PeerConnection.PeerConnectionState.CONNECTED -> {
+                                if (dataChannel?.state() == DataChannel.State.OPEN) {
+                                    markConnected(gen)
+                                }
+                            }
+                            PeerConnection.PeerConnectionState.FAILED -> {
+                                connectTimeoutJob?.cancel()
+                                _lastError.value = "Połączenie P2P nie powiodło się (ICE/NAT) / P2P connection failed (ICE/NAT)"
+                                _connectionState.value = P2pConnectionState.FAILED
+                                signalSocket?.close(1000, "PeerConnection failed")
+                                signalSocket = null
+                            }
+                            PeerConnection.PeerConnectionState.DISCONNECTED,
+                            PeerConnection.PeerConnectionState.CLOSED -> {
+                                if (_connectionState.value == P2pConnectionState.CONNECTED) {
+                                    _connectionState.value = P2pConnectionState.DISCONNECTED
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+
+                    override fun onSignalingChange(s: PeerConnection.SignalingState?) = Unit
+                    override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                        if (sessionCounter.get() != gen) return
+                        if (s == PeerConnection.IceConnectionState.FAILED &&
+                            _connectionState.value == P2pConnectionState.CONNECTING
+                        ) {
+                            connectTimeoutJob?.cancel()
+                            _lastError.value = "Nie udało się zestawić bezpośredniego połączenia (ICE) / Direct P2P failed (ICE)"
+                            _connectionState.value = P2pConnectionState.FAILED
+                            signalSocket?.close(1000, "ICE failed")
                             signalSocket = null
                         }
-                        PeerConnection.PeerConnectionState.FAILED -> {
-                            _connectionState.value = P2pConnectionState.FAILED
-                        }
-                        PeerConnection.PeerConnectionState.DISCONNECTED,
-                        PeerConnection.PeerConnectionState.CLOSED -> {
-                            if (_connectionState.value == P2pConnectionState.CONNECTED) {
-                                _connectionState.value = P2pConnectionState.DISCONNECTED
-                            }
-                        }
-                        else -> Unit
                     }
+                    override fun onIceConnectionReceivingChange(b: Boolean) = Unit
+                    override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) = Unit
+                    override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) = Unit
+                    override fun onAddStream(s: MediaStream?) = Unit
+                    override fun onRemoveStream(s: MediaStream?) = Unit
+                    override fun onRenegotiationNeeded() = Unit
                 }
-
-                override fun onSignalingChange(s: PeerConnection.SignalingState?) = Unit
-                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) = Unit
-                override fun onIceConnectionReceivingChange(b: Boolean) = Unit
-                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) = Unit
-                override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) = Unit
-                override fun onAddStream(s: MediaStream?) = Unit
-                override fun onRemoveStream(s: MediaStream?) = Unit
-                override fun onRenegotiationNeeded() = Unit
+            )
+        }.getOrNull() ?: run {
+            if (sessionCounter.get() == gen) {
+                connectTimeoutJob?.cancel()
+                _lastError.value = "Nie udało się utworzyć sesji WebRTC / Could not create PeerConnection"
+                _connectionState.value = P2pConnectionState.FAILED
             }
-        ) ?: run {
-            _connectionState.value = P2pConnectionState.FAILED
             return
         }
 
         peerConnection = pc
 
         if (asHost) {
-            val dc = pc.createDataChannel("playwithmy-game", DataChannel.Init())
-            attachDataChannel(dc)
+            val dc = runCatching { pc.createDataChannel("playwithmy-game", DataChannel.Init()) }.getOrNull()
+            if (dc == null) {
+                connectTimeoutJob?.cancel()
+                _lastError.value = "Nie udało się utworzyć kanału P2P / Could not create DataChannel"
+                _connectionState.value = P2pConnectionState.FAILED
+                return
+            }
+            attachDataChannel(dc, gen)
             runCatching {
                 val rtInit = DataChannel.Init().apply {
                     ordered = false
                     maxRetransmits = 0
                 }
-                attachGameChannel(pc.createDataChannel(GAME_CHANNEL_LABEL, rtInit))
+                pc.createDataChannel(GAME_CHANNEL_LABEL, rtInit)?.let { attachGameChannel(it, gen) }
             }.onFailure { Log.w(TAG, "game channel failed: ${it.message}") }
         }
 
-        signalSocket = api.connectSignalSocket(
+        var lastSignalErr: String? = null
+        signalSocket = apiProvider().connectSignalSocket(
             token = authToken,
             inviteId = inviteId,
-            onSignal = { msg -> handleSignalingMessage(msg) },
+            onSignal = { msg ->
+                if (sessionCounter.get() == gen) {
+                    handleSignalingMessage(msg, gen)
+                }
+            },
+            onError = { reason ->
+                if (sessionCounter.get() == gen) {
+                    lastSignalErr = reason
+                }
+            },
             onClosed = {
-                if (_connectionState.value == P2pConnectionState.CONNECTING) {
+                if (sessionCounter.get() == gen && _connectionState.value == P2pConnectionState.CONNECTING) {
+                    connectTimeoutJob?.cancel()
+                    val suffix = lastSignalErr?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    _lastError.value = "Połączenie z serwerem sygnalizacji przerwane$suffix / Signaling disconnected$suffix"
                     _connectionState.value = P2pConnectionState.FAILED
                 }
             }
         )
     }
 
-    private fun attachDataChannel(dc: DataChannel) {
+    private fun markConnected(gen: Long) {
+        if (sessionCounter.get() != gen) return
+        connectTimeoutJob?.cancel()
+        _lastError.value = null
+        _connectionState.value = P2pConnectionState.CONNECTED
+        // P2P DataChannel open: close signaling WebSocket to alwaysdata.net!
+        signalSocket?.close(1000, "DataChannel open")
+        signalSocket = null
+    }
+
+    private fun attachDataChannel(dc: DataChannel, gen: Long) {
         dataChannel = dc
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
 
             override fun onStateChange() {
+                if (sessionCounter.get() != gen) return
                 when (dc.state()) {
                     DataChannel.State.OPEN -> {
-                        connectTimeoutJob?.cancel()
-                        _connectionState.value = P2pConnectionState.CONNECTED
-                        signalSocket?.close(1000, "DataChannel open")
-                        signalSocket = null
+                        markConnected(gen)
                     }
                     DataChannel.State.CLOSED -> {
                         if (_connectionState.value == P2pConnectionState.CONNECTED) {
@@ -257,31 +331,39 @@ class WebRtcP2pManager(
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                dispatchIncoming(buffer, allowSignaling = true)
+                if (sessionCounter.get() != gen) return
+                dispatchIncoming(buffer, allowSignaling = true, gen = gen)
             }
         })
+        // On the remote (guest) side, the incoming DataChannel may already be OPEN when onDataChannel fires.
+        if (dc.state() == DataChannel.State.OPEN) {
+            markConnected(gen)
+        }
     }
 
     /** Fast game channel: the same messages, but they may arrive in a different order and may be lost. */
-    private fun attachGameChannel(dc: DataChannel) {
+    private fun attachGameChannel(dc: DataChannel, gen: Long) {
         gameChannel = dc
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previousAmount: Long) = Unit
 
             override fun onStateChange() {
+                if (sessionCounter.get() != gen) return
                 if (dc.state() == DataChannel.State.CLOSED && gameChannel === dc) {
                     gameChannel = null
                 }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
+                if (sessionCounter.get() != gen) return
                 // signaling goes only through the main channel
-                dispatchIncoming(buffer, allowSignaling = false)
+                dispatchIncoming(buffer, allowSignaling = false, gen = gen)
+            }
             }
         })
     }
 
-    private fun dispatchIncoming(buffer: DataChannel.Buffer, allowSignaling: Boolean) {
+    private fun dispatchIncoming(buffer: DataChannel.Buffer, allowSignaling: Boolean, gen: Long) {
         val bytes = ByteArray(buffer.data.remaining())
         buffer.data.get(bytes)
         val text = String(bytes, StandardCharsets.UTF_8)
@@ -289,7 +371,7 @@ class WebRtcP2pManager(
         val type = json.optString("type")
         if (allowSignaling && (type == "offer" || type == "answer" || type == "ice")) {
             // P2P renegotiation for toggling camera/mic without server!
-            handleSignalingMessage(json)
+            handleSignalingMessage(json, gen)
         } else if (type == "media_state") {
             if (json.has("camera")) {
                 _remoteCameraEnabled.value = json.optBoolean("camera", false)
@@ -299,38 +381,46 @@ class WebRtcP2pManager(
         }
     }
 
-    private fun handleSignalingMessage(msg: JSONObject) {
+    private fun handleSignalingMessage(msg: JSONObject, gen: Long) {
+        if (sessionCounter.get() != gen) return
         val pc = peerConnection ?: return
         when (msg.optString("type")) {
             "peer_joined" -> {
                 if (isHost && pc.localDescription == null) {
-                    createAndSendOffer(pc)
+                    createAndSendOffer(pc, gen)
                 }
             }
             "offer" -> {
-                val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
+                val sdpText = msg.optString("sdp")
+                if (sdpText.isBlank()) return
+                val sdp = SessionDescription(SessionDescription.Type.OFFER, sdpText)
                 val acceptOffer = {
-                    pc.setRemoteDescription(SimpleSdpObserver("setRemoteOffer") {
-                        drainPendingIceCandidates(pc)
-                        pc.createAnswer(object : SdpObserver {
-                            override fun onCreateSuccess(answer: SessionDescription) {
-                                pc.setLocalDescription(SimpleSdpObserver("setLocalAnswer") {
-                                    sendSignalOrP2p(
-                                        JSONObject()
-                                            .put("type", "answer")
-                                            .put("sdp", answer.description)
-                                    )
-                                }, answer)
-                            }
-                            override fun onSetSuccess() = Unit
-                            override fun onCreateFailure(e: String?) {
-                                Log.w(TAG, "createAnswer failed: $e")
-                            }
-                            override fun onSetFailure(e: String?) {
-                                Log.w(TAG, "setLocalAnswer failed: $e")
-                            }
-                        }, MediaConstraints())
-                    }, sdp)
+                    if (sessionCounter.get() == gen) {
+                        pc.setRemoteDescription(SimpleSdpObserver("setRemoteOffer") {
+                            if (sessionCounter.get() != gen) return@SimpleSdpObserver
+                            drainPendingIceCandidates(pc)
+                            pc.createAnswer(object : SdpObserver {
+                                override fun onCreateSuccess(answer: SessionDescription) {
+                                    if (sessionCounter.get() != gen) return
+                                    pc.setLocalDescription(SimpleSdpObserver("setLocalAnswer") {
+                                        if (sessionCounter.get() != gen) return@SimpleSdpObserver
+                                        sendSignalOrP2p(
+                                            JSONObject()
+                                                .put("type", "answer")
+                                                .put("sdp", answer.description)
+                                        )
+                                    }, answer)
+                                }
+                                override fun onSetSuccess() = Unit
+                                override fun onCreateFailure(e: String?) {
+                                    Log.w(TAG, "createAnswer failed: $e")
+                                }
+                                override fun onSetFailure(e: String?) {
+                                    Log.w(TAG, "setLocalAnswer failed: $e")
+                                }
+                            }, MediaConstraints())
+                        }, sdp)
+                    }
                 }
 
                 if (pc.signalingState() != PeerConnection.SignalingState.STABLE) {
@@ -353,8 +443,11 @@ class WebRtcP2pManager(
                     Log.w(TAG, "Ignoring unexpected answer in state=${pc.signalingState()}")
                     return
                 }
-                val sdp = SessionDescription(SessionDescription.Type.ANSWER, msg.getString("sdp"))
+                val sdpText = msg.optString("sdp")
+                if (sdpText.isBlank()) return
+                val sdp = SessionDescription(SessionDescription.Type.ANSWER, sdpText)
                 pc.setRemoteDescription(SimpleSdpObserver("setRemoteAnswer") {
+                    if (sessionCounter.get() != gen) return@SimpleSdpObserver
                     drainPendingIceCandidates(pc)
                 }, sdp)
             }
@@ -382,10 +475,13 @@ class WebRtcP2pManager(
         toAdd.forEach { pc.addIceCandidate(it) }
     }
 
-    private fun createAndSendOffer(pc: PeerConnection) {
+    private fun createAndSendOffer(pc: PeerConnection, gen: Long = sessionCounter.get()) {
+        if (sessionCounter.get() != gen) return
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(offer: SessionDescription) {
+                if (sessionCounter.get() != gen) return
                 pc.setLocalDescription(SimpleSdpObserver("setLocalOffer") {
+                    if (sessionCounter.get() != gen) return@SimpleSdpObserver
                     sendSignalOrP2p(
                         JSONObject()
                             .put("type", "offer")
@@ -530,7 +626,10 @@ class WebRtcP2pManager(
         }
     }
 
+    @Synchronized
     fun disconnect() {
+        // Invalidate all in-flight callbacks before closing sockets/PC so stale events cannot mark a new session FAILED
+        sessionCounter.incrementAndGet()
         connectTimeoutJob?.cancel()
         connectTimeoutJob = null
         signalSocket?.close(1000, "disconnect")
@@ -560,6 +659,9 @@ class WebRtcP2pManager(
         audioSender = null
         videoSender = null
 
+        runCatching { gameChannel?.close() }
+        gameChannel = null
+
         runCatching { dataChannel?.close() }
         dataChannel = null
 
@@ -570,6 +672,7 @@ class WebRtcP2pManager(
         _micEnabled.value = false
         _cameraEnabled.value = false
         _remoteCameraEnabled.value = false
+        _lastError.value = null
         _connectionState.value = P2pConnectionState.IDLE
     }
 

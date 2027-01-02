@@ -482,6 +482,24 @@ def list_incoming_invites(
     return [_to_invite_response(inv, name) for inv, name in rows]
 
 
+@app.get("/api/invites/{invite_id}", response_model=InviteResponse)
+def get_invite_status(
+    invite_id: str,
+    user: User = Depends(require_approved_user),
+    db: Session = Depends(get_db),
+):
+    _expire_stale_invites(db)
+    invite = db.get(Invite, invite_id)
+    if invite is None or user.id not in (invite.from_user_id, invite.to_user_id):
+        raise HTTPException(status_code=404, detail="Invite not found")
+    if invite.status == "PENDING" and utc_now() > invite.expires_at:
+        invite.status = "EXPIRED"
+        db.commit()
+        db.refresh(invite)
+    sender = db.get(User, invite.from_user_id)
+    return _to_invite_response(invite, sender.display_name if sender else "")
+
+
 @app.post("/api/invites/{invite_id}/accept", response_model=InviteResponse)
 async def accept_invite(
     invite_id: str,

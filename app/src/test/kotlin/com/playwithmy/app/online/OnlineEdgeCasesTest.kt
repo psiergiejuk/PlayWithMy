@@ -689,4 +689,120 @@ class OnlineEdgeCasesTest {
             shadowNm.getNotification(inviteId.hashCode())
         )
     }
+
+    @Test
+    fun acceptInviteIsNotBlockedByBackgroundRefreshBusyFlag() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        var acceptCalls = 0
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (request.path == "/api/invites/inv-busy-1/accept" && request.method == "POST") {
+                    acceptCalls++
+                    MockResponse().setResponseCode(200).setBody(
+                        """{"invite_id":"inv-busy-1","from_user_id":"FR0001","from_display_name":"Kasia","to_user_id":"MEBUSY","status":"ACCEPTED","remaining_seconds":90}"""
+                    )
+                } else {
+                    MockResponse().setResponseCode(404).setBody("""{"detail":"Not found"}""")
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val repo = OnlineRepository(app)
+            repo.saveProfile(
+                OnlineProfile(
+                    userId = "MEBUSY",
+                    displayName = "Odbierający",
+                    authToken = "tok-busy",
+                    status = "APPROVED"
+                )
+            )
+            val vm = OnlineViewModel(app)
+            vm.api = PlayWithMyApi(baseUrl = baseUrl)
+
+            // Simulate refreshAll() holding _isBusy = true while user taps Accept
+            val busyField = OnlineViewModel::class.java.getDeclaredField("_isBusy")
+            busyField.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            (busyField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<Boolean>).value = true
+
+            val inv = InviteDto("inv-busy-1", "FR0001", "Kasia", "MEBUSY", "PENDING", 90)
+            vm.acceptInvite(inv)
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while ((acceptCalls == 0 || vm.peerUserId.value != "FR0001") && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(25L)
+            }
+            assertEquals("acceptInvite must call /accept even while refreshAll holds isBusy", 1, acceptCalls)
+            assertEquals("FR0001", vm.peerUserId.value)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun outgoingInvitePollingFallbackDetectsDeclinedWithoutWs() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path == "/api/invites" && request.method == "POST" -> {
+                        MockResponse().setResponseCode(201).setBody(
+                            """{"invite_id":"inv-poll-1","from_user_id":"MEPOLL","from_display_name":"Host","to_user_id":"FRPOLL","status":"PENDING","remaining_seconds":120}"""
+                        )
+                    }
+                    request.path == "/api/invites/inv-poll-1" && request.method == "GET" -> {
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"invite_id":"inv-poll-1","from_user_id":"MEPOLL","from_display_name":"Host","to_user_id":"FRPOLL","status":"DECLINED","remaining_seconds":118}"""
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404).setBody("""{"detail":"Not found"}""")
+                }
+            }
+        }
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val repo = OnlineRepository(app)
+            repo.saveProfile(
+                OnlineProfile(
+                    userId = "MEPOLL",
+                    displayName = "Host",
+                    authToken = "tok-poll",
+                    status = "APPROVED"
+                )
+            )
+            val vm = OnlineViewModel(app)
+            vm.api = PlayWithMyApi(baseUrl = baseUrl)
+
+            val deadlineProfile = System.currentTimeMillis() + 2_000L
+            while (vm.profile.value.userId != "MEPOLL" && System.currentTimeMillis() < deadlineProfile) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(20L)
+            }
+
+            vm.sendInvite(FriendDto("FRPOLL", "Gość", online = true))
+            val deadlineSent = System.currentTimeMillis() + 2_000L
+            while (vm.outgoingInvite.value == null && System.currentTimeMillis() < deadlineSent) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(20L)
+            }
+            assertNotNull(vm.outgoingInvite.value)
+
+            // Advance MainLooper clock past 2 seconds so the polling fallback runs without any WS message
+            val deadlinePoll = System.currentTimeMillis() + 4_000L
+            while (vm.outgoingInvite.value != null && System.currentTimeMillis() < deadlinePoll) {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_100L))
+                delay(25L)
+            }
+            assertNull("Outgoing invite should clear once poll sees DECLINED", vm.outgoingInvite.value)
+            assertTrue(vm.statusMessage.value?.contains("odrzucone", ignoreCase = true) == true)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
