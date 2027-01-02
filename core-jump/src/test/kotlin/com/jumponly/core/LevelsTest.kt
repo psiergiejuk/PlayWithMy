@@ -107,4 +107,38 @@ class LevelsTest {
             }
         }
     }
+
+    @Test
+    fun noLevelHasUncrossableLavaGapWithoutPlatforms() {
+        for (lvl in Levels.ALL) {
+            val ground = lvl.rows[12]
+            var c = 0
+            while (c < lvl.width) {
+                if (ground[c] == '~') {
+                    val start = c
+                    while (c < lvl.width && ground[c] == '~') c++
+                    val len = c - start
+                    if (len > 5) {
+                        val hasStaticCover = (7..11).any { r ->
+                            (start until c).any { col ->
+                                val t = Levels.charToTile(lvl.rows[r][col])
+                                t.solid || t.oneWay
+                            }
+                        }
+                        val hasMovingCover = lvl.platforms.any { p ->
+                            val minX = minOf(p.startX, p.endX)
+                            val maxX = maxOf(p.startX, p.endX) + p.width
+                            minX <= c && maxX >= start
+                        }
+                        assertTrue(
+                            hasStaticCover || hasMovingCover,
+                            "Level ${lvl.code} has uncrossable $len-tile lava gap at cols $start..${c - 1} without platforms"
+                        )
+                    }
+                } else {
+                    c++
+                }
+            }
+        }
+    }
 }

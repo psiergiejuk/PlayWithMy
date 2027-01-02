@@ -205,12 +205,13 @@ fun GameScreen(
                     lastReportedClearLevel = -1
                 }
 
-                // Smooth camera tracking local hero
+                // Smooth camera tracking local hero (frame-rate independent exponential smoothing)
                 val targetPlayer = engine.players.firstOrNull { it.id == localPlayerId }
                     ?: engine.players.firstOrNull()
                 if (targetPlayer != null) {
                     val desiredCam = targetPlayer.centerX
-                    cameraX += (desiredCam - cameraX) * (dt * 7.5f).coerceAtMost(1f)
+                    val camK = (1f - kotlin.math.exp(-dt * 7.5f)).coerceIn(0f, 1f)
+                    cameraX += (desiredCam - cameraX) * camK
                 }
                 renderTick++
             }

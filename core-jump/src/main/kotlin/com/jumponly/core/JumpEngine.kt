@@ -79,12 +79,29 @@ class JumpEngine(
     private var bridgeCollapseTimer = 0f
     private var nextEntityId = 1
     private var pendingLevelReload = false
+    /** Monotonic host simulation clock (seconds) included in snapshots for jitter-free guest interpolation. */
+    private var simClock = 0f
 
-    // --- Smooth state playback for the guest (snapshot interpolation) ---
-    /** Pozycje docelowe z ostatniego snapshotu: id -> [x, y]. */
+    // --- Smooth state playback for the guest (buffered linear snapshot interpolation) ---
+    /** Single-snapshot fallback targets: id -> [x, y]. */
     private val playerSnapTargets = HashMap<Int, FloatArray>()
     private val enemySnapTargets = HashMap<Int, FloatArray>()
     private val fireballSnapTargets = HashMap<Int, FloatArray>()
+    private val itemSnapTargets = HashMap<Int, FloatArray>()
+    private val platformSnapTargets = HashMap<Int, FloatArray>()
+
+    private class SnapFrame(
+        val simTime: Float,
+        val players: HashMap<Int, FloatArray>,
+        val enemies: HashMap<Int, FloatArray>,
+        val fireballs: HashMap<Int, FloatArray>,
+        val items: HashMap<Int, FloatArray>,
+        val platforms: HashMap<Int, FloatArray>
+    )
+
+    private val snapBuffer = ArrayDeque<SnapFrame>()
+    private var interpTime: Float = 0f
+    private var interpInitialized: Boolean = false
 
     /** true = currently in the world below (the "innerWorld" level of the current board). */
     var inInnerWorld: Boolean = false
@@ -277,6 +294,7 @@ class JumpEngine(
         bridgeCollapseTimer = 0f
         pendingLevelReload = false
         status = GameStatus.PLAYING
+        clearRemoteInterpolation()
     }
 
     fun restartRun() {
@@ -338,6 +356,7 @@ class JumpEngine(
         val dt = dtRaw.coerceIn(0f, 0.05f)
         if (dt <= 0f) return
 
+        simClock += dt
         elapsedTime += dt
         timeLeft = (timeLeft - dt).coerceAtLeast(0f)
 
@@ -1776,19 +1795,22 @@ class JumpEngine(
         append(f2(timeLeft)).append('|')
         append(if (inInnerWorld) 1 else 0).append('|')
         append(if (axeTriggered) 1 else 0).append('|')
-        append(if (bossDefeated) 1 else 0).append('~')
+        append(if (bossDefeated) 1 else 0).append('|')
+        append(f4(simClock)).append('~')
 
         // Players
         append(players.joinToString(";") { p ->
             listOf(
-                p.id, p.character.name, f2(p.x), f2(p.y), f2(p.vx), f2(p.vy),
+                p.id, p.character.name, f3(p.x), f3(p.y), f2(p.vx), f2(p.vy),
                 if (p.facingRight) 1 else 0, p.form.name,
                 if (p.bubbled) 1 else 0, if (p.alive) 1 else 0,
                 f2(p.hurtTimer), f2(p.starTimer), if (p.reachedGoal) 1 else 0,
                 // additions after v1.9.2: weapon and pipe-pull state
                 p.weapon?.name ?: "-", f2(p.pipeTimer),
                 // buster-items: super jump and ice slide
-                f2(p.superJumpTimer), f2(p.slideTimer)
+                f2(p.superJumpTimer), f2(p.slideTimer),
+                // grounded flag for accurate walk/shadow animations on guest
+                if (p.onGround) 1 else 0
             ).joinToString(",")
         }).append('~')
 
@@ -1806,7 +1828,7 @@ class JumpEngine(
         // Enemies
         append(enemies.joinToString(";") { e ->
             listOf(
-                e.id, e.kind.ordinal, f2(e.x), f2(e.y), f2(e.vx),
+                e.id, e.kind.ordinal, f3(e.x), f3(e.y), f2(e.vx),
                 e.hp, if (e.inShell) 1 else 0, if (e.squashTimer > 0f) 1 else 0,
                 if (e.facingRight) 1 else 0
             ).joinToString(",")
@@ -1814,26 +1836,30 @@ class JumpEngine(
 
         // Items
         append(items.joinToString(";") { it ->
-            "${it.id},${it.kind.ordinal},${f2(it.x)},${f2(it.y)}"
+            "${it.id},${it.kind.ordinal},${f3(it.x)},${f3(it.y)}"
         }).append('~')
 
         // Fireballs
         append(fireballs.joinToString(";") { fb ->
-            "${fb.id},${if (fb.fromBoss) 1 else 0},${f2(fb.x)},${f2(fb.y)},${fb.kind.name}"
+            "${fb.id},${if (fb.fromBoss) 1 else 0},${f3(fb.x)},${f3(fb.y)},${fb.kind.name}"
         }).append('~')
 
         // Platforms
         append(platforms.joinToString(";") { pl ->
-            "${pl.id},${f2(pl.x)},${f2(pl.y)}"
+            "${pl.id},${f3(pl.x)},${f3(pl.y)}"
         })
     }
 
     fun applySnapshot(raw: String, smooth: Boolean = false) {
-        // The guest plays at 60 fps, and snapshots arrive ~40 times per second: instead of jumping
-        // to the network position, we store them as a target and ease toward them each frame.
+        // The guest renders at 60-120 fps while snapshots arrive at ~30 Hz.
+        // We buffer timestamped snapshots and linearly interpolate between them so motion
+        // maintains constant velocity without 30 Hz sawtooth jitter/vibration.
         val oldPlayers = if (smooth) players.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
+        val oldAnimTimes = players.associate { it.id to it.animTime }
         val oldEnemies = if (smooth) enemies.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
         val oldFireballs = if (smooth) fireballs.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
+        val oldItems = if (smooth) items.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
+        val oldPlatforms = if (smooth) platforms.associate { it.id to floatArrayOf(it.x, it.y) } else emptyMap()
 
         val sections = raw.split('~')
         if (sections.size < 7) return
@@ -1841,16 +1867,19 @@ class JumpEngine(
         if (hdr.size < 8) return
 
         val snapLevel = hdr[0].toIntOrNull() ?: return
-        // Header: [0]=level [1]=status [2]=score [3]=coins [4]=lives [5]=time [6]=inner [7]=axe [8]=boss
+        // Header: [0]=level [1]=status [2]=score [3]=coins [4]=lives [5]=time [6]=inner [7]=axe [8]=boss [9]=simClock
         // (old format without [6] shifts indices — we detect it by length)
         val hasInnerFlag = hdr.size >= 9
         val wantInner = hasInnerFlag && hdr[6] == "1"
         val axeIdx = if (hasInnerFlag) 7 else 6
         val bossIdx = axeIdx + 1
+        val snapSimTime = if (hdr.size >= 10) hdr[9].toFloatOrNull() else null
 
+        var levelChanged = false
         if (snapLevel != level.index) {
             inInnerWorld = false
             loadLevel(snapLevel, keepPowerForms = true)
+            levelChanged = true
         }
         val innerDef = buildInnerDef(Levels.byIndex(if (snapLevel > 0) snapLevel else level.index))
         if (wantInner != inInnerWorld && innerDef != null) {
@@ -1862,6 +1891,7 @@ class JumpEngine(
                 inInnerWorld = false
                 loadDef(Levels.byIndex(surfaceLevelIndex.takeIf { it > 0 } ?: snapLevel), keepPowerForms = true, grantRespawnGrace = false)
             }
+            levelChanged = true
         }
         status = runCatching { GameStatus.valueOf(hdr[1]) }.getOrDefault(GameStatus.PLAYING)
         score = hdr[2].toIntOrNull() ?: score
@@ -1880,19 +1910,23 @@ class JumpEngine(
                 if (f.size < 13) continue
                 val id = f[0].toIntOrNull() ?: continue
                 val ch = runCatching { HeroCharacter.valueOf(f[1]) }.getOrDefault(HeroCharacter.MILO)
+                val vy = f[5].toFloatOrNull() ?: 0f
+                val onGround = f.getOrNull(17)?.let { it == "1" } ?: (abs(vy) < 0.05f)
                 nextPlayers += PlayerEntity(
                     id = id,
                     character = ch,
                     x = f[2].toFloatOrNull() ?: 0f,
                     y = f[3].toFloatOrNull() ?: 0f,
                     vx = f[4].toFloatOrNull() ?: 0f,
-                    vy = f[5].toFloatOrNull() ?: 0f,
+                    vy = vy,
                     facingRight = f[6] == "1",
                     form = runCatching { PowerForm.valueOf(f[7]) }.getOrDefault(PowerForm.SMALL),
+                    onGround = onGround,
                     bubbled = f[8] == "1",
                     alive = f[9] == "1",
                     hurtTimer = f[10].toFloatOrNull() ?: 0f,
                     starTimer = f[11].toFloatOrNull() ?: 0f,
+                    animTime = oldAnimTimes[id] ?: 0f,
                     reachedGoal = f[12] == "1",
                     weapon = f.getOrNull(13)?.takeIf { it != "-" && it != "null" }
                         ?.let { runCatching { WeaponKind.valueOf(it) }.getOrNull() },
@@ -1989,68 +2023,285 @@ class JumpEngine(
             }
         }
 
-        if (smooth) {
-            playerSnapTargets.clear()
-            for (p in players) {
-                val prev = oldPlayers[p.id] ?: continue
-                val tx = p.x
-                val ty = p.y
-                if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
-                p.x = prev[0]
-                p.y = prev[1]
-                playerSnapTargets[p.id] = floatArrayOf(tx, ty)
+        if (!smooth || levelChanged) {
+            clearRemoteInterpolation()
+            return
+        }
+
+        val framePlayers = HashMap<Int, FloatArray>(players.size)
+        for (p in players) framePlayers[p.id] = floatArrayOf(p.x, p.y)
+        val frameEnemies = HashMap<Int, FloatArray>(enemies.size)
+        for (e in enemies) frameEnemies[e.id] = floatArrayOf(e.x, e.y)
+        val frameFireballs = HashMap<Int, FloatArray>(fireballs.size)
+        for (f in fireballs) frameFireballs[f.id] = floatArrayOf(f.x, f.y)
+        val frameItems = HashMap<Int, FloatArray>(items.size)
+        for (it in items) frameItems[it.id] = floatArrayOf(it.x, it.y)
+        val framePlatforms = HashMap<Int, FloatArray>(platforms.size)
+        for (pl in platforms) framePlatforms[pl.id] = floatArrayOf(pl.x, pl.y)
+
+        if (snapSimTime != null) {
+            if (snapBuffer.isNotEmpty() && snapSimTime < snapBuffer.last().simTime - 0.5f) {
+                clearRemoteInterpolation()
             }
-            enemySnapTargets.clear()
-            for (e in enemies) {
-                val prev = oldEnemies[e.id] ?: continue
-                val tx = e.x
-                val ty = e.y
-                if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
-                e.x = prev[0]
-                e.y = prev[1]
-                enemySnapTargets[e.id] = floatArrayOf(tx, ty)
+            if (snapBuffer.isEmpty()) {
+                snapBuffer.addLast(
+                    SnapFrame(snapSimTime, framePlayers, frameEnemies, frameFireballs, frameItems, framePlatforms)
+                )
+                interpTime = snapSimTime
+                interpInitialized = false
+            } else if (snapSimTime > snapBuffer.last().simTime + 0.0001f) {
+                if (!interpInitialized) {
+                    // Transition seamlessly from single-snapshot ease to buffered linear interpolation:
+                    // anchor the first keyframe at the current rendered positions so there is zero jump.
+                    val anchorTime = snapBuffer.last().simTime
+                    val anchorPlayers = HashMap<Int, FloatArray>(players.size)
+                    for (p in players) {
+                        val prev = oldPlayers[p.id]
+                        anchorPlayers[p.id] = if (prev != null && abs(p.x - prev[0]) + abs(p.y - prev[1]) <= SNAP_HARD_DISTANCE) {
+                            floatArrayOf(prev[0], prev[1])
+                        } else {
+                            floatArrayOf(p.x, p.y)
+                        }
+                    }
+                    val anchorEnemies = HashMap<Int, FloatArray>(enemies.size)
+                    for (e in enemies) {
+                        val prev = oldEnemies[e.id]
+                        anchorEnemies[e.id] = if (prev != null && abs(e.x - prev[0]) + abs(e.y - prev[1]) <= SNAP_HARD_DISTANCE) {
+                            floatArrayOf(prev[0], prev[1])
+                        } else {
+                            floatArrayOf(e.x, e.y)
+                        }
+                    }
+                    val anchorFireballs = HashMap<Int, FloatArray>(fireballs.size)
+                    for (f in fireballs) {
+                        val prev = oldFireballs[f.id]
+                        anchorFireballs[f.id] = if (prev != null && abs(f.x - prev[0]) + abs(f.y - prev[1]) <= SNAP_HARD_DISTANCE) {
+                            floatArrayOf(prev[0], prev[1])
+                        } else {
+                            floatArrayOf(f.x, f.y)
+                        }
+                    }
+                    val anchorItems = HashMap<Int, FloatArray>(items.size)
+                    for (it in items) {
+                        val prev = oldItems[it.id]
+                        anchorItems[it.id] = if (prev != null && abs(it.x - prev[0]) + abs(it.y - prev[1]) <= SNAP_HARD_DISTANCE) {
+                            floatArrayOf(prev[0], prev[1])
+                        } else {
+                            floatArrayOf(it.x, it.y)
+                        }
+                    }
+                    val anchorPlatforms = HashMap<Int, FloatArray>(platforms.size)
+                    for (pl in platforms) {
+                        val prev = oldPlatforms[pl.id]
+                        anchorPlatforms[pl.id] = if (prev != null && abs(pl.x - prev[0]) + abs(pl.y - prev[1]) <= SNAP_HARD_DISTANCE) {
+                            floatArrayOf(prev[0], prev[1])
+                        } else {
+                            floatArrayOf(pl.x, pl.y)
+                        }
+                    }
+                    snapBuffer.clear()
+                    snapBuffer.addLast(
+                        SnapFrame(anchorTime, anchorPlayers, anchorEnemies, anchorFireballs, anchorItems, anchorPlatforms)
+                    )
+                    interpTime = anchorTime
+                    interpInitialized = true
+                }
+                snapBuffer.addLast(
+                    SnapFrame(snapSimTime, framePlayers, frameEnemies, frameFireballs, frameItems, framePlatforms)
+                )
+                while (snapBuffer.size > 16) snapBuffer.removeFirst()
             }
-            fireballSnapTargets.clear()
-            for (f in fireballs) {
-                val prev = oldFireballs[f.id] ?: continue
-                val tx = f.x
-                val ty = f.y
-                if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
-                f.x = prev[0]
-                f.y = prev[1]
-                fireballSnapTargets[f.id] = floatArrayOf(tx, ty)
-            }
+        }
+
+        // Keep rendered positions at their previous values (unless teleport/respawn) so receiving
+        // a snapshot never causes a sudden mid-frame jump; advanceRemoteInterpolation moves them smoothly.
+        playerSnapTargets.clear()
+        for (p in players) {
+            val prev = oldPlayers[p.id] ?: continue
+            val tx = p.x
+            val ty = p.y
+            if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+            p.x = prev[0]
+            p.y = prev[1]
+            playerSnapTargets[p.id] = floatArrayOf(tx, ty)
+        }
+        enemySnapTargets.clear()
+        for (e in enemies) {
+            val prev = oldEnemies[e.id] ?: continue
+            val tx = e.x
+            val ty = e.y
+            if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+            e.x = prev[0]
+            e.y = prev[1]
+            enemySnapTargets[e.id] = floatArrayOf(tx, ty)
+        }
+        fireballSnapTargets.clear()
+        for (f in fireballs) {
+            val prev = oldFireballs[f.id] ?: continue
+            val tx = f.x
+            val ty = f.y
+            if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+            f.x = prev[0]
+            f.y = prev[1]
+            fireballSnapTargets[f.id] = floatArrayOf(tx, ty)
+        }
+        itemSnapTargets.clear()
+        for (it in items) {
+            val prev = oldItems[it.id] ?: continue
+            val tx = it.x
+            val ty = it.y
+            if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+            it.x = prev[0]
+            it.y = prev[1]
+            itemSnapTargets[it.id] = floatArrayOf(tx, ty)
+        }
+        platformSnapTargets.clear()
+        for (pl in platforms) {
+            val prev = oldPlatforms[pl.id] ?: continue
+            val tx = pl.x
+            val ty = pl.y
+            if (abs(tx - prev[0]) + abs(ty - prev[1]) > SNAP_HARD_DISTANCE) continue
+            pl.x = prev[0]
+            pl.y = prev[1]
+            platformSnapTargets[pl.id] = floatArrayOf(tx, ty)
         }
     }
 
+    private fun clearRemoteInterpolation() {
+        playerSnapTargets.clear()
+        enemySnapTargets.clear()
+        fireballSnapTargets.clear()
+        itemSnapTargets.clear()
+        platformSnapTargets.clear()
+        snapBuffer.clear()
+        interpTime = 0f
+        interpInitialized = false
+    }
+
     /**
-     * Called every frame on the guest: smoothly eases objects toward the last snapshot position
-     * (motion looks like 60 fps instead of jumps every ~25–65 ms) and animates effects the guest
-     * nie liczy sam, bo nie wykonuje [step].
+     * Called every frame on the guest: smoothly interpolates objects between buffered snapshots
+     * (constant-velocity motion without 30 Hz staircase vibration) and animates local effects.
      */
     fun advanceRemoteInterpolation(dt: Float) {
         if (dt <= 0f) return
         val step = dt.coerceAtMost(0.05f)
-        val k = (1f - kotlin.math.exp(-step / SNAP_SMOOTH_TAU)).coerceIn(0f, 1f)
+        if (interpInitialized && snapBuffer.size >= 2) {
+            val latestTime = snapBuffer.last().simTime
+            val targetTime = latestTime - SNAP_INTERP_DELAY
+            val drift = targetTime - interpTime
+            if (abs(drift) > SNAP_RESYNC_THRESHOLD) {
+                interpTime = targetTime
+            } else {
+                // Deadband absorbs normal 30 Hz snapshot arrival cadence so rate stays at exact 1.0x
+                val excess = when {
+                    drift > SNAP_DRIFT_DEADBAND -> drift - SNAP_DRIFT_DEADBAND
+                    drift < -SNAP_DRIFT_DEADBAND -> drift + SNAP_DRIFT_DEADBAND
+                    else -> 0f
+                }
+                val rate = (1f + excess * 1.5f).coerceIn(0.85f, 1.15f)
+                interpTime = (interpTime + step * rate).coerceAtMost(latestTime)
+            }
+            while (snapBuffer.size > 2 && snapBuffer[1].simTime <= interpTime) {
+                snapBuffer.removeFirst()
+            }
+            val s0 = snapBuffer[0]
+            val s1 = snapBuffer[1]
+            val span = s1.simTime - s0.simTime
+            val alpha = if (span > 0.0001f) ((interpTime - s0.simTime) / span).coerceIn(0f, 1f) else 1f
+            for (p in players) {
+                val p1 = s1.players[p.id] ?: continue
+                val p0 = s0.players[p.id]
+                if (p0 == null || abs(p1[0] - p0[0]) + abs(p1[1] - p0[1]) > SNAP_HARD_DISTANCE) {
+                    p.x = p1[0]
+                    p.y = p1[1]
+                } else {
+                    p.x = p0[0] + (p1[0] - p0[0]) * alpha
+                    p.y = p0[1] + (p1[1] - p0[1]) * alpha
+                }
+            }
+            for (e in enemies) {
+                val e1 = s1.enemies[e.id] ?: continue
+                val e0 = s0.enemies[e.id]
+                if (e0 == null || abs(e1[0] - e0[0]) + abs(e1[1] - e0[1]) > SNAP_HARD_DISTANCE) {
+                    e.x = e1[0]
+                    e.y = e1[1]
+                } else {
+                    e.x = e0[0] + (e1[0] - e0[0]) * alpha
+                    e.y = e0[1] + (e1[1] - e0[1]) * alpha
+                }
+            }
+            for (f in fireballs) {
+                val f1 = s1.fireballs[f.id] ?: continue
+                val f0 = s0.fireballs[f.id]
+                if (f0 == null || abs(f1[0] - f0[0]) + abs(f1[1] - f0[1]) > SNAP_HARD_DISTANCE) {
+                    f.x = f1[0]
+                    f.y = f1[1]
+                } else {
+                    f.x = f0[0] + (f1[0] - f0[0]) * alpha
+                    f.y = f0[1] + (f1[1] - f0[1]) * alpha
+                }
+            }
+            for (it in items) {
+                val i1 = s1.items[it.id] ?: continue
+                val i0 = s0.items[it.id]
+                if (i0 == null || abs(i1[0] - i0[0]) + abs(i1[1] - i0[1]) > SNAP_HARD_DISTANCE) {
+                    it.x = i1[0]
+                    it.y = i1[1]
+                } else {
+                    it.x = i0[0] + (i1[0] - i0[0]) * alpha
+                    it.y = i0[1] + (i1[1] - i0[1]) * alpha
+                }
+            }
+            for (pl in platforms) {
+                val pl1 = s1.platforms[pl.id] ?: continue
+                val pl0 = s0.platforms[pl.id]
+                if (pl0 == null || abs(pl1[0] - pl0[0]) + abs(pl1[1] - pl0[1]) > SNAP_HARD_DISTANCE) {
+                    pl.x = pl1[0]
+                    pl.y = pl1[1]
+                } else {
+                    pl.x = pl0[0] + (pl1[0] - pl0[0]) * alpha
+                    pl.y = pl0[1] + (pl1[1] - pl0[1]) * alpha
+                }
+            }
+        } else {
+            val k = (1f - kotlin.math.exp(-step / SNAP_SMOOTH_TAU)).coerceIn(0f, 1f)
+            for (p in players) {
+                val t = playerSnapTargets[p.id] ?: continue
+                p.x += (t[0] - p.x) * k
+                p.y += (t[1] - p.y) * k
+            }
+            for (e in enemies) {
+                val t = enemySnapTargets[e.id] ?: continue
+                e.x += (t[0] - e.x) * k
+                e.y += (t[1] - e.y) * k
+            }
+            for (f in fireballs) {
+                val t = fireballSnapTargets[f.id] ?: continue
+                f.x += (t[0] - f.x) * k
+                f.y += (t[1] - f.y) * k
+            }
+            for (it in items) {
+                val t = itemSnapTargets[it.id] ?: continue
+                it.x += (t[0] - it.x) * k
+                it.y += (t[1] - it.y) * k
+            }
+            for (pl in platforms) {
+                val t = platformSnapTargets[pl.id] ?: continue
+                pl.x += (t[0] - pl.x) * k
+                pl.y += (t[1] - pl.y) * k
+            }
+        }
         for (p in players) {
-            val t = playerSnapTargets[p.id] ?: continue
-            p.x += (t[0] - p.x) * k
-            p.y += (t[1] - p.y) * k
-        }
-        for (e in enemies) {
-            val t = enemySnapTargets[e.id] ?: continue
-            e.x += (t[0] - e.x) * k
-            e.y += (t[1] - e.y) * k
-        }
-        for (f in fireballs) {
-            val t = fireballSnapTargets[f.id] ?: continue
-            f.x += (t[0] - f.x) * k
-            f.y += (t[1] - f.y) * k
+            p.animTime += step
         }
         updateParticlesAndPopups(step)
     }
 
-    private fun f2(value: Float): String = ((value * 100f).toInt() / 100f).toString()
+    private fun f2(value: Float): String = (kotlin.math.round(value * 100f) / 100f).toString()
+
+    private fun f3(value: Float): String = (kotlin.math.round(value * 1000f) / 1000f).toString()
+
+    private fun f4(value: Float): String = (kotlin.math.round(value * 10000.0) / 10000.0).toFloat().toString()
 
     companion object {
         const val FIXED_DT = 1f / 60f
@@ -2058,8 +2309,17 @@ class JumpEngine(
         /** Above this many tiles of difference we treat it as a teleport/respawn — a jump without smoothing. */
         const val SNAP_HARD_DISTANCE = 5f
 
-        /** Time constant for easing toward the snapshot position (seconds). */
+        /** Time constant for single-snapshot easing fallback (seconds). */
         const val SNAP_SMOOTH_TAU = 0.045f
+
+        /** Target interpolation buffer delay behind latest host snapshot (seconds) to absorb network jitter. */
+        const val SNAP_INTERP_DELAY = 0.055f
+
+        /** Deadband around [SNAP_INTERP_DELAY] (seconds) so normal 30 Hz snapshot cadence does not modulate playback rate. */
+        const val SNAP_DRIFT_DEADBAND = 0.025f
+
+        /** Above this drift (seconds), hard-sync interpolation clock (e.g. after a long stall). */
+        const val SNAP_RESYNC_THRESHOLD = 0.25f
         const val WALK_SPEED = 6.2f
         const val RUN_SPEED = 8.8f
         const val GROUND_ACCEL = 36f

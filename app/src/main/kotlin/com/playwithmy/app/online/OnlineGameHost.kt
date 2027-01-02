@@ -30,8 +30,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.random.Random
 
-/** How often the host sends the game-state snapshot (~40 times per second — enough for the guest to interpolate smoothly). */
-private const val JUMP_SNAPSHOT_INTERVAL_MS = 24L
+/** How often the host sends the game-state snapshot (~30 Hz, aligned cleanly to every 2nd 60 Hz physics step). */
+private const val JUMP_SNAPSHOT_INTERVAL_MS = 28L
 
 @Composable
 fun OnlineGameHost(

@@ -156,4 +156,69 @@ class JumpCoopSmoothnessTest {
         assertEquals(host.level.index, guest.level.index)
         assertEquals(host.players.first().x, guest.players.first().x, 0.1f)
     }
+
+    @Test
+    fun continuousStreamHasConstantVelocityWithout30HzVibration() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        host.enemies.clear()
+        val sprint = PlayerInput(right = true, runHeld = true)
+
+        // Warm up to steady-state running speed on host
+        repeat(20) { host.step(dt, sprint, idle) }
+        host.drainSoundEvents()
+        guest.applySnapshot(host.encodeSnapshot(), smooth = false)
+
+        val frameDeltas = mutableListOf<Float>()
+        var prevX = guest.players.first().x
+        for (frame in 0 until 55) {
+            host.step(dt, sprint, idle)
+            host.drainSoundEvents()
+            // Send snapshots at 30 Hz (every 2nd 60 Hz frame)
+            if (frame % 2 == 0) {
+                guest.applySnapshot(host.encodeSnapshot(), smooth = true)
+            }
+            guest.advanceRemoteInterpolation(dt)
+            val curX = guest.players.first().x
+            if (frame >= 15) {
+                frameDeltas += (curX - prevX)
+            }
+            prevX = curX
+        }
+
+        // Check consecutive frame-to-frame velocity jitter (the old exponential smoother oscillated ~0.054 tiles)
+        var maxJitter = 0f
+        for (i in 1 until frameDeltas.size) {
+            maxJitter = maxOf(maxJitter, abs(frameDeltas[i] - frameDeltas[i - 1]))
+        }
+        assertTrue(
+            maxJitter < 0.005f,
+            "ruch gościa nie może drgać klatka po klatce przy 30 Hz snapshotach (maxJitter=$maxJitter)"
+        )
+        val avgDelta = frameDeltas.average().toFloat()
+        assertTrue(avgDelta > 0.13f, "gość musi poruszać się z prędkością biegu (avgDelta=$avgDelta)")
+    }
+
+    @Test
+    fun guestPreservesOnGroundAndAnimTimeAcrossSnapshots() {
+        val host = hostEngine()
+        val guest = guestEngine()
+        val run = PlayerInput(right = true)
+        repeat(20) { host.step(dt, run, idle) }
+        host.drainSoundEvents()
+
+        guest.applySnapshot(host.encodeSnapshot(), smooth = true)
+        assertTrue(guest.players.first().onGround, "gość musi otrzymywać flagę onGround ze snapshotu")
+
+        repeat(10) { guest.advanceRemoteInterpolation(dt) }
+        val animBefore = guest.players.first().animTime
+        assertTrue(animBefore > 0.1f, "animTime musi rosnąć na gościu")
+
+        host.step(dt, run, idle)
+        guest.applySnapshot(host.encodeSnapshot(), smooth = true)
+        assertTrue(
+            guest.players.first().animTime >= animBefore,
+            "kolejny snapshot nie może resetować animTime gościa"
+        )
+    }
 }

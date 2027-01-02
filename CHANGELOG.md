@@ -1,5 +1,9 @@
 # Changelog — PlayWithMy
 
+## v2.0.6 (2027-01-02)
+- **Skoczek (Jump Bros) — poziomy 19-1, 19-2, 20-1, 21-2:** skrócono zbyt długie odcinki lawy (8–10 kafelków bez platform) do 4 kafelków, aby dało się je przeskoczyć.
+- **Skoczek — płynny obraz gościa w multiplayerze:** zastąpiono wykładnicze wygładzanie buforowaną interpolacją liniową opartą o zegar symulacji hosta (`simClock`), zwiększono precyzję pozycji w snapshotach, dodano interpolację platform i przedmiotów oraz synchronizację `onGround`/`animTime`, eliminując drgania 30 Hz i rozmycie obrazu u gracza dołączającego.
+
 ## v2.0.5 (2027-01-02)
 - **Poprawka kompilacji:** usunięto nadmiarową klamrę zamykającą `}` w `WebRtcP2pManager.attachGameChannel`, która blokowała budowanie wydania `v2.0.4` (zawiera wszystkie poprawki połączeń P2P z `v2.0.4`).
 
