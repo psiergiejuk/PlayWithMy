@@ -1,5 +1,8 @@
 # Changelog — PlayWithMy
 
+## v2.0.5 (2027-01-02)
+- **Poprawka kompilacji:** usunięto nadmiarową klamrę zamykającą `}` w `WebRtcP2pManager.attachGameChannel`, która blokowała budowanie wydania `v2.0.4` (zawiera wszystkie poprawki połączeń P2P z `v2.0.4`).
+
 ## v2.0.4 (2027-01-02)
 - **Naprawa połączeń P2P między 2 graczami:**
   - Przycisk **Odbierz** nie jest już cicho blokowany przez odświeżanie w tle (`refreshAll`) i pokazuje stan ładowania.
