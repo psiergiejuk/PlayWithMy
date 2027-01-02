@@ -359,7 +359,6 @@ class WebRtcP2pManager(
                 // signaling goes only through the main channel
                 dispatchIncoming(buffer, allowSignaling = false, gen = gen)
             }
-            }
         })
     }
 
